@@ -83,6 +83,7 @@ local objectives_source = assert(io.open("Radar/scripts/mods/Radar/Radar_mission
 local players_source = assert(io.open("Radar/scripts/mods/Radar/Radar_players.lua")):read("*a")
 local pickups_source = assert(io.open("Radar/scripts/mods/Radar/Radar_pickups.lua")):read("*a")
 local events_source = assert(io.open("Radar/scripts/mods/Radar/Radar_events.lua")):read("*a")
+local pox_gas_source = assert(io.open("Radar/scripts/mods/Radar/Radar_pox_gas.lua")):read("*a")
 local respawn_rewind_source =
     assert(io.open("Radar/scripts/mods/Radar/compatibility/Radar_respawn_rewind.lua")):read("*a")
 local safe_route_source =
@@ -548,6 +549,7 @@ for label, source in pairs({
     ["Radar_players.lua"] = players_source,
     ["Radar_pickups.lua"] = pickups_source,
     ["Radar_events.lua"] = events_source,
+    ["Radar_pox_gas.lua"] = pox_gas_source,
     ["compatibility/Radar_respawn_rewind.lua"] = respawn_rewind_source,
     ["compatibility/Radar_safe_route.lua"] = safe_route_source,
     ["Radar_highlight_outlines.lua"] = highlight_outlines_source,
@@ -1157,6 +1159,7 @@ check_declared_aliases(tracking_source, "Radar_tracking.lua")
 check_declared_aliases(players_source, "Radar_players.lua")
 check_declared_aliases(pickups_source, "Radar_pickups.lua")
 check_declared_aliases(events_source, "Radar_events.lua")
+check_declared_aliases(pox_gas_source, "Radar_pox_gas.lua")
 check_declared_aliases(respawn_rewind_source, "compatibility/Radar_respawn_rewind.lua")
 check_declared_aliases(safe_route_source, "compatibility/Radar_safe_route.lua")
 check_declared_aliases(definitions_source, "Radar_enemy_definitions.lua")
@@ -1255,6 +1258,7 @@ check_local_use_before_declaration(tracking_source, "Radar_tracking.lua")
 check_local_use_before_declaration(players_source, "Radar_players.lua")
 check_local_use_before_declaration(pickups_source, "Radar_pickups.lua")
 check_local_use_before_declaration(events_source, "Radar_events.lua")
+check_local_use_before_declaration(pox_gas_source, "Radar_pox_gas.lua")
 check_local_use_before_declaration(respawn_rewind_source, "compatibility/Radar_respawn_rewind.lua")
 check_local_use_before_declaration(safe_route_source, "compatibility/Radar_safe_route.lua")
 check_local_use_before_declaration(highlight_outlines_source, "Radar_highlight_outlines.lua")
@@ -1811,6 +1815,230 @@ check(stimm_tracked_kind_by_unit.medical_crate == "medical_crate_deployable",
 check(stimm_tracked_kind_by_unit.unnamed_crate == "medical_crate_deployable",
     "a crate without a readable resource is tracked as " .. tostring(stimm_tracked_kind_by_unit.unnamed_crate))
 check(stimm_tracked_kind_by_unit.tagged_enemy == nil, "a unit with another tag target type is tracked as a crate")
+
+-- --------------------------------------------------------------------------------------------
+-- Nurgle corals of the Pox Gas condition, one kind per phase under one dropdown.
+-- --------------------------------------------------------------------------------------------
+
+local POX_GAS_KINDS = { "hazard_pox_gas_coral", "hazard_pox_gas_coral_warning", "hazard_pox_gas_coral_active" }
+local POX_GAS_SETTING_ID = "show_pox_gas_corals"
+local POX_GAS_ICON = "content/ui/materials/icons/circumstances/nurgle_manifestation_01"
+
+for i = 1, #POX_GAS_KINDS do
+    local kind = POX_GAS_KINDS[i]
+
+    check(env.POX_GAS_MARKER_KINDS[kind] == true, kind .. ": missing from POX_GAS_MARKER_KINDS")
+    check(env.KIND_TO_SETTING[kind] == POX_GAS_SETTING_ID, kind .. ": is shown by " .. tostring(env.KIND_TO_SETTING[kind]))
+    check(mod:get_marker_scale_group(kind) == "environment_group",
+        kind .. ": is in the " .. tostring(mod:get_marker_scale_group(kind)) .. " scale group")
+    check(mod:get_elevation_fade_setting(kind) == "elevation_fade_environment",
+        kind .. ": does not fade with the Environment group")
+    check(env.NEARBY_HIGHLIGHT_EXCLUDED_KINDS[kind] == true, kind .. ": can get a nearby highlight")
+    check(mod:get_target_selection_priority(kind) == 0,
+        kind .. ": competes with priority targets under the marker limit")
+    check(mod:get_target_render_layer(kind) < 0
+        and mod:get_target_render_layer(kind) == mod:get_target_render_layer(POX_GAS_KINDS[1]),
+        kind .. ": is not on the corals' own render layer below the other markers")
+    check(mod:get_icon_distance_marker_display_mode(kind) == "icon_only",
+        kind .. ": defaults to " .. tostring(mod:get_icon_distance_marker_display_mode(kind)))
+    check(#mod:get_marker_color(kind) == 4, kind .. ": has no marker colour")
+    check(hud_source:find("    " .. kind .. " = {", 1, true) ~= nil, kind .. ": missing PRESENTATIONS entry")
+end
+
+-- The one dropdown drives all three kinds.
+for _, mode in ipairs({ "icon_distance", "off" }) do
+    mod:set(POX_GAS_SETTING_ID, mode)
+
+    for i = 1, #POX_GAS_KINDS do
+        check(mod:get_icon_distance_marker_display_mode(POX_GAS_KINDS[i]) == mode,
+            POX_GAS_KINDS[i] .. ": does not follow the coral dropdown set to " .. mode)
+    end
+end
+
+mod:set(POX_GAS_SETTING_ID, nil)
+
+-- A plain coral is its icon alone; the two phases wear the objective frame around the same icon.
+local coral_presentation = hud_source:match(LF .. "    hazard_pox_gas_coral = {(.-)" .. LF .. "    },") or ""
+
+check(coral_presentation:find('        icon = "' .. POX_GAS_ICON .. '",', 1, true) ~= nil
+    and coral_presentation:find("plate_icon", 1, true) == nil
+    and coral_presentation:find("overlay_icon", 1, true) == nil,
+    "a coral without a phase is not the coral icon alone")
+
+for _, kind in ipairs({ "hazard_pox_gas_coral_warning", "hazard_pox_gas_coral_active" }) do
+    local presentation = hud_source:match(LF .. "    " .. kind .. " = {(.-)" .. LF .. "    },") or ""
+
+    check(presentation:find('overlay_icon = "' .. POX_GAS_ICON .. '"', 1, true) ~= nil,
+        kind .. ": does not draw the coral icon inside the frame")
+    check(presentation:find("        icon = OBJECTIVE_FRAME_ICON,", 1, true) ~= nil
+        and presentation:find("plate_icon = OBJECTIVE_PLATE_ICON,", 1, true) ~= nil,
+        kind .. ": does not wear the objective frame on a backplate")
+    check(presentation:find("        size = OBJECTIVE_FRAME_SIZE,", 1, true) ~= nil
+        and presentation:find("background_base_size = OBJECTIVE_FRAME_SIZE,", 1, true) ~= nil,
+        kind .. ": does not share the objective frame size")
+    check(presentation:find("overlay_base_size = OBJECTIVE_ICON_SIZE_BY_KIND." .. kind .. ",", 1, true) ~= nil
+        and ICON_SIZE_BY_KIND[kind] ~= nil and ICON_SIZE_BY_KIND[kind] >= 4
+        and ICON_SIZE_BY_KIND[kind] < OBJECTIVE_FRAME_SIZE,
+        kind .. ": has no icon size of its own inside the frame")
+end
+
+-- The phases read apart without colour: a warning coral is hollow, its frame and icon in one colour
+-- on a clear backplate, and an active coral is filled, a dark icon on a backplate in its frame's colour.
+local coral_color = mod:get_marker_color("hazard_pox_gas_coral")
+local warning_color = mod:get_marker_color("hazard_pox_gas_coral_warning")
+local warning_frame = mod:get_marker_frame_color("hazard_pox_gas_coral_warning")
+local warning_plate = mod:get_marker_plate_color("hazard_pox_gas_coral_warning")
+local active_icon = mod:get_marker_color("hazard_pox_gas_coral_active")
+local active_frame = mod:get_marker_frame_color("hazard_pox_gas_coral_active")
+local active_plate = mod:get_marker_plate_color("hazard_pox_gas_coral_active")
+
+check(mod:get_marker_frame_color("hazard_pox_gas_coral") == nil
+    and mod:get_marker_plate_color("hazard_pox_gas_coral") == nil,
+    "a coral without a phase has a frame or backplate colour")
+check(type(warning_frame) == "table" and warning_frame == warning_color,
+    "a warning coral's frame is not its warning colour")
+check(type(warning_plate) == "table" and warning_plate[1] == 0, "a warning coral's backplate is not clear")
+check(type(active_frame) == "table" and active_frame == active_plate and active_plate[1] == 255,
+    "an active coral's frame and backplate are not one opaque colour")
+check(active_icon[2] < 60 and active_icon[3] < 60 and active_icon[4] < 60,
+    "an active coral's icon is not dark on its filled backplate")
+check(active_plate[3] > active_plate[2] and active_plate[3] > active_plate[4],
+    "an active coral does not default to green")
+check(warning_color[2] > warning_color[4] and warning_color[3] > warning_color[4]
+    and not (warning_color[2] == coral_color[2] and warning_color[3] == coral_color[3]),
+    "a warning coral does not default to an amber of its own")
+
+-- Three colours under the dropdown, in phase order; the clear backplate and the dark icon are no settings.
+local coral_color_prefixes = {}
+
+for _, descriptor in ipairs(color_settings.anchored_color_settings[POX_GAS_SETTING_ID] or {}) do
+    coral_color_prefixes[#coral_color_prefixes + 1] = descriptor.prefix
+end
+
+check(table.concat(coral_color_prefixes, ",") == "hazard_pox_gas_coral_marker,hazard_pox_gas_coral_warning_marker,"
+    .. "hazard_pox_gas_coral_active_plate",
+    "the coral dropdown lists the colours " .. table.concat(coral_color_prefixes, ","))
+check(data_source:find("    " .. POX_GAS_SETTING_ID .. " = {" .. LF .. '        icon = "' .. POX_GAS_ICON .. '"', 1, true)
+    ~= nil, "the coral dropdown does not preview the icon the marker draws")
+
+settings_store.hazard_pox_gas_coral_active_plate_color = { 255, 1, 2, 3 }
+settings_store.hazard_pox_gas_coral_warning_marker_color = { 255, 4, 5, 6 }
+mod:invalidate_radar_color_cache()
+
+check(mod:get_marker_frame_color("hazard_pox_gas_coral_active")[2] == 1
+    and mod:get_marker_plate_color("hazard_pox_gas_coral_active")[2] == 1
+    and mod:get_marker_frame_color("hazard_pox_gas_coral_warning")[2] == 4
+    and mod:get_marker_color("hazard_pox_gas_coral_warning")[2] == 4,
+    "a coral phase does not follow its colour setting")
+check(mod:get_marker_color("hazard_pox_gas_coral")[2] == coral_color[2]
+    and mod:get_mission_objective_frame_color()[2] ~= 1 and mod:get_mission_objective_frame_color()[2] ~= 4,
+    "a coral phase colour changed another marker's colour")
+
+settings_store.hazard_pox_gas_coral_active_plate_color = nil
+settings_store.hazard_pox_gas_coral_warning_marker_color = nil
+mod:invalidate_radar_color_cache()
+
+-- Neither an item nor an enemy: the item tag filter must not hide a coral, and it keeps its arrows.
+check(item_kind_body ~= nil
+    and item_kind_body:find("        if POX_GAS_MARKER_KINDS[kind] then" .. LF .. "            return false", 1, true) ~= nil,
+    "a coral is treated as an item by the tag filter")
+check(vertical_marker_body ~= nil
+    and vertical_marker_body:find("        if POX_GAS_MARKER_KINDS[kind] then" .. LF .. "            return true", 1, true)
+        ~= nil,
+    "corals lost their vertical arrows")
+check(ignore_range_body ~= nil and ignore_range_body:find("pox_gas", 1, true) == nil
+    and ignore_range_body:find("POX_GAS", 1, true) == nil,
+    "a coral ignores the radar range")
+check(tracking_source:find("                    POX_GAS_MARKER_KINDS[kind] == true or" .. LF, 1, true) ~= nil,
+    "corals never reach the render layer lookup, so they are drawn among the items")
+
+check(respawn_droppable_block ~= nil and respawn_droppable_block:find("_scan_pox_gas()", 1, true) ~= nil,
+    "the Pox Gas scan does not run in the droppable block that rebuilds the tracked points")
+check(tracking_source:find("_reset_pox_gas_state()", 1, true) ~= nil,
+    "the mission reset does not clear the Pox Gas state")
+
+local pox_gas_install_at = radar_source:find('_install("Radar/scripts/mods/Radar/Radar_pox_gas", shared_env)', 1, true)
+local navmesh_install_at = radar_source:find('_install("Radar/scripts/mods/Radar/Radar_navmesh", shared_env)', 1, true)
+
+check(pox_gas_install_at ~= nil and navmesh_install_at ~= nil and pox_gas_install_at < navmesh_install_at,
+    "the Pox Gas module is not installed with the feature modules")
+
+-- A reader only: the scope gate comes before anything else is asked, the game's state is read
+-- from the components' own fields, and nothing of the game is hooked or called to change it.
+local pox_gas_scan_body = pox_gas_source:match("local function _scan%(%)(.-)" .. LF .. "    end") or ""
+local pox_gas_gate_at = pox_gas_scan_body:find("_mission_has_pox_gas()", 1, true)
+local pox_gas_settings_at = pox_gas_scan_body:find("_kind_enabled(CORAL_KIND)", 1, true)
+local pox_gas_system_at = pox_gas_scan_body:find('_safe_extension_system("component_system")', 1, true)
+
+check(pox_gas_gate_at ~= nil and pox_gas_settings_at ~= nil and pox_gas_system_at ~= nil
+    and pox_gas_gate_at < pox_gas_settings_at and pox_gas_settings_at < pox_gas_system_at,
+    "the Pox Gas scan reads settings or components before its mission gate")
+check(pox_gas_source:find('local POX_GAS_MUTATOR_NAME = "mutator_toxic_gas_volumes"', 1, true) ~= nil,
+    "the scope gate is not the mission gas mutator")
+check(pox_gas_source:find(":hook", 1, true) == nil and pox_gas_source:find("set_volume_enabled", 1, true) == nil
+    and pox_gas_source:find("trigger_event", 1, true) == nil,
+    "the Pox Gas module hooks or drives the game's gas")
+check(pox_gas_source:find('rawget(component, "_volume_enabled") == true', 1, true) ~= nil
+    and pox_gas_source:find('rawget(component, "_low_gas_created") == true', 1, true) ~= nil,
+    "a cloud's phase is not read from its component's own fields")
+check(pox_gas_source:find("local SAMPLE_HEIGHT = 0.1", 1, true) ~= nil,
+    "the floor is not sampled at the height the game tests a unit at")
+
+-- The floor tint is its own setting with its own colour, apart from the three floor bands.
+local pox_gas_tint = color_settings.default_color("radar_navmesh_pox_gas")
+local pox_gas_tint_anchored = false
+
+for _, descriptor in ipairs(color_settings.anchored_color_settings.show_pox_gas_floor or {}) do
+    pox_gas_tint_anchored = pox_gas_tint_anchored or descriptor.prefix == "radar_navmesh_pox_gas"
+end
+
+check(pox_gas_tint_anchored, "the Pox Gas tint colour is not under its own toggle")
+check(type(pox_gas_tint) == "table" and pox_gas_tint[1] >= 40 and pox_gas_tint[1] <= 160
+    and pox_gas_tint[3] > pox_gas_tint[2] and pox_gas_tint[3] > pox_gas_tint[4],
+    "the Pox Gas tint does not default to a translucent green")
+
+-- Every text exists in every language, and the tint is named with the game's own word for Pox Gas.
+local POX_GAS_TERM_BY_LANGUAGE = {
+    en = "Pox Gas",
+    fr = "Gaz vérolé",
+    de = "Seuchengas",
+    it = "Gas pestifero",
+    es = "Gas de plaga",
+    pl = "wysypkow",
+    ["pt-br"] = "Gás Pustulante",
+    ru = "чумн",
+    ja = "ポックスガス",
+    ko = "폭스 가스",
+    ["zh-cn"] = "瘟疫毒气",
+    ["zh-tw"] = "瘟疫毒氣",
+}
+
+for _, key in ipairs({
+    POX_GAS_SETTING_ID,
+    POX_GAS_SETTING_ID .. "_tooltip",
+    "show_pox_gas_floor",
+    "show_pox_gas_floor_tooltip",
+    "radar_navmesh_pox_gas_color",
+    "pox_gas_coral_warning_color_title",
+    "pox_gas_coral_active_color_title",
+    "pox_gas_coral_phase_color_slider_tooltip",
+}) do
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local text = localization[key] and localization[key][language]
+
+        check(type(text) == "string" and text ~= "" and text ~= key, key .. " (" .. language .. "): has no text")
+    end
+end
+
+for _, key in ipairs({ "show_pox_gas_floor", "show_pox_gas_floor_tooltip", "radar_navmesh_pox_gas_color" }) do
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local text = localization[key] and localization[key][language] or ""
+        local term = POX_GAS_TERM_BY_LANGUAGE[language]
+
+        check(text:find(term, 1, true) ~= nil or text:lower():find(term:lower(), 1, true) ~= nil,
+            key .. " (" .. language .. "): does not use the game's word for Pox Gas")
+    end
+end
 
 if #problems > 0 then
     for i = 1, #problems do

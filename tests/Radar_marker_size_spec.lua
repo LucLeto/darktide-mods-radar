@@ -544,7 +544,7 @@ test("a target with a heading gets a facing chevron clear of everything its mark
         assert_equal(record.x + record.size * 0.5, chevron.center_x, label .. " centre x")
         assert_equal(record.y + record.size * 0.5, chevron.center_y, label .. " centre y")
         assert_equal(bracket_size, chevron.size, label .. " size")
-        assert_equal(14, chevron.z, label .. " layer")
+        assert_equal(23, chevron.z, label .. " layer")
         assert_equal(color, chevron.color, label .. " colour")
         assert_equal(direction_x, chevron.direction_x, label .. " direction x")
         assert_equal(direction_y, chevron.direction_y, label .. " direction y")

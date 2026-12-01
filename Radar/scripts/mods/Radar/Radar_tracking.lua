@@ -14,7 +14,7 @@
 -- `_kind_enabled`, the range predicates and distance helpers, and most of the radar `mod`
 -- API. Relies on the registries from `Radar_enemy_definitions.lua`, the runtime helpers,
 -- and at call time on the feature modules installed after it (players, pickups, mission
--- objectives, expeditions and events), whose scans and resets it drives.
+-- objectives, expeditions, events and Pox Gas), whose scans and resets it drives.
 -- module: Radar_tracking
 -- author: LucLeto
 return function(env)
@@ -1192,6 +1192,10 @@ return function(env)
             return false
         end
 
+        if POX_GAS_MARKER_KINDS[kind] then
+            return false
+        end
+
         if SAFEROUTE_MARKER_KINDS[kind] then
             return false
         end
@@ -1311,6 +1315,10 @@ return function(env)
         end
 
         if SAFEROUTE_MARKER_KINDS[kind] then
+            return true
+        end
+
+        if POX_GAS_MARKER_KINDS[kind] then
             return true
         end
 
@@ -2187,6 +2195,7 @@ return function(env)
                     kind == "location_attention" or
                     kind == "location_ping" or
                     kind == "location_threat" or
+                    POX_GAS_MARKER_KINDS[kind] == true or
                     SAFEROUTE_MARKER_KINDS[kind] == true or
                     RESPAWN_MARKER_KINDS[kind] == true
                 priority_target_cache[kind] = is_priority_target
@@ -2838,6 +2847,7 @@ return function(env)
             _scan_player_tag_points()
             _scan_respawn_rewind_markers()
             _scan_safe_route_markers()
+            _scan_pox_gas()
         end
 
         if profile_mark then
@@ -2902,6 +2912,7 @@ return function(env)
         _reset_expedition_runtime_state()
         _reset_respawn_rewind_state()
         _reset_safe_route_state()
+        _reset_pox_gas_state()
         _reset_highlight_outlines()
         mod._overview_mode_active = false
         mod._overview_zoom_range = _normalize_overview_zoom_range(mod:get("overview_zoom_range"))

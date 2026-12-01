@@ -6,6 +6,7 @@ local EXPEDITIONS_PATH = "Radar/scripts/mods/Radar/Radar_expeditions.lua"
 local EVENTS_PATH = "Radar/scripts/mods/Radar/Radar_events.lua"
 local RESPAWN_REWIND_PATH = "Radar/scripts/mods/Radar/compatibility/Radar_respawn_rewind.lua"
 local SAFE_ROUTE_PATH = "Radar/scripts/mods/Radar/compatibility/Radar_safe_route.lua"
+local POX_GAS_PATH = "Radar/scripts/mods/Radar/Radar_pox_gas.lua"
 
 local BUTTONS = {
     {
@@ -163,6 +164,7 @@ local function new_harness()
         -- From the definitions module; read where the radar targets are built.
         RESPAWN_MARKER_KINDS = {},
         SAFEROUTE_MARKER_KINDS = {},
+        POX_GAS_MARKER_KINDS = {},
         SCAN_INTERVAL = 0.25,
         CompanionServoSkullSettings = { STATES = {} },
         GameSession = {},
@@ -284,6 +286,7 @@ local function new_harness()
     install(EVENTS_PATH, env)
     install(RESPAWN_REWIND_PATH, env)
     install(SAFE_ROUTE_PATH, env)
+    install(POX_GAS_PATH, env)
 
     local update_internal = named_upvalue(captured.state_gameplay_update, "_update_internal")
     local scan_interactees = named_upvalue(update_internal, "_scan_interactees")

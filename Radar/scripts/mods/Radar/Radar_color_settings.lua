@@ -278,6 +278,11 @@ _add_radar_color("map_geometry_source", "radar_navmesh", _color(80, 101, 133, 96
 _add_radar_color("map_geometry_source", "radar_navmesh_above", _color(32, 120, 150, 185), "radar_navmesh_above_color")
 _add_radar_color("map_geometry_source", "radar_navmesh_below", _color(55, 120, 98, 76), "radar_navmesh_below_color")
 
+-- The tint over Live scan floor in active Pox Gas, under its own toggle. A toxic green well apart
+-- from the three floor bands, at an opacity that leaves the floor and the markers readable.
+_add_radar_color("show_pox_gas_floor", "radar_navmesh_pox_gas", _color(90, 130, 220, 40),
+    "radar_navmesh_pox_gas_color")
+
 -- The teammate coherency layers, under the coherency toggle. The backplate behind every teammate
 -- is black, which the game gives no player, at the opacity of the game's own interaction marker
 -- backplate. The frame around it takes the teammate's own colour while in coherency, and this
@@ -715,6 +720,45 @@ _add_marker({
     anchor = "show_fire_barrels",
     default = _color(255, 255, 110, 0),
     supports_highlight = true,
+})
+
+-- Nurgle corals of the Pox Gas condition, one kind per phase under one dropdown, with a colour per
+-- phase. A plain coral is its icon alone. A warning coral wears the objective frame in the
+-- warning colour around an icon of that colour, on a backplate that stays clear. An active coral
+-- sits as a dark icon on a backplate and in a frame of the active colour, so the three read
+-- apart by shape before colour. The clear backplate and the dark icon are no settings.
+_add_marker({
+    kind = "hazard_pox_gas_coral",
+    anchor = "show_pox_gas_corals",
+    default = _color(255, 150, 190, 60),
+})
+_add_marker({
+    kind = "hazard_pox_gas_coral_warning",
+    anchor = "show_pox_gas_corals",
+    default = _color(255, 255, 190, 40),
+    label_prefix = "pox_gas_coral_warning_color_title",
+    label_suffix = "",
+    label_role = "pox_gas_phase",
+    tooltip = "pox_gas_coral_phase_color_slider_tooltip",
+})
+_add_marker({
+    kind = "hazard_pox_gas_coral_active",
+    default = _color(255, 16, 18, 20),
+})
+_add_default("hazard_pox_gas_coral_warning_plate", _color(0, 0, 0, 0))
+_add_default("hazard_pox_gas_coral_active_plate", _color(255, 130, 220, 40))
+marker_frame_prefix_by_kind.hazard_pox_gas_coral_warning = "hazard_pox_gas_coral_warning_marker"
+marker_plate_prefix_by_kind.hazard_pox_gas_coral_warning = "hazard_pox_gas_coral_warning_plate"
+marker_frame_prefix_by_kind.hazard_pox_gas_coral_active = "hazard_pox_gas_coral_active_plate"
+marker_plate_prefix_by_kind.hazard_pox_gas_coral_active = "hazard_pox_gas_coral_active_plate"
+_add_anchor("show_pox_gas_corals", {
+    prefix = "hazard_pox_gas_coral_active_plate",
+    default = default_by_prefix.hazard_pox_gas_coral_active_plate,
+    title_prefix = "marker_color",
+    tooltip = "pox_gas_coral_phase_color_slider_tooltip",
+    label_prefix = "pox_gas_coral_active_color_title",
+    label_suffix = "",
+    label_role = "pox_gas_phase",
 })
 _add_marker({
     kind = "pocketable_anti_rad_stimm",

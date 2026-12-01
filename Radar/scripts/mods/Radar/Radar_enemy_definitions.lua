@@ -183,6 +183,9 @@ return function(env)
         luggable_promethium_barrel = "show_promethium_barrel",
         hazard_explosive_barrel = "show_explosive_barrels",
         hazard_fire_barrel = "show_fire_barrels",
+        hazard_pox_gas_coral = "show_pox_gas_corals",
+        hazard_pox_gas_coral_warning = "show_pox_gas_corals",
+        hazard_pox_gas_coral_active = "show_pox_gas_corals",
         pocketable_anti_rad_stimm = "show_anti_rad_stimm",
         pocketable_ammo_crate = "show_pocketable_ammo_crate",
         pocketable_corrupted_auspex_scanner = "show_pocketable_corrupted_auspex_scanner",
@@ -237,6 +240,16 @@ return function(env)
         saferoute_wrong = true,
     }
 
+    --- Nurgle coral marker kinds of the Pox Gas condition, one per phase of the gas a coral announces.
+    -- The plain kind is a coral without a known phase, dormant or not yet read. Read by the
+    -- tracking layer, which treats them as neither items nor enemies; the item tag filter must
+    -- not hide them, but they still get vertical arrows.
+    POX_GAS_MARKER_KINDS = {
+        hazard_pox_gas_coral = true,
+        hazard_pox_gas_coral_warning = true,
+        hazard_pox_gas_coral_active = true,
+    }
+
     EXPEDITION_MARKER_DISPLAY_MODE_KIND_TO_SETTING = {
         expedition_loot_converter = "show_expedition_loot_converter",
         expedition_objective_opportunity = "show_expedition_objective_opportunity",
@@ -259,6 +272,9 @@ return function(env)
     local ICON_DISTANCE_MARKER_DISPLAY_MODE_KIND_TO_SETTING = {
         hazard_explosive_barrel = "show_explosive_barrels",
         hazard_fire_barrel = "show_fire_barrels",
+        hazard_pox_gas_coral = "show_pox_gas_corals",
+        hazard_pox_gas_coral_warning = "show_pox_gas_corals",
+        hazard_pox_gas_coral_active = "show_pox_gas_corals",
         mission_objective_scanner = "show_mission_objective_scanner",
         mission_objective_hacking = "show_mission_objective_hacking",
         mission_objective_servo_skull = "show_mission_objective_servo_skull",
@@ -276,6 +292,7 @@ return function(env)
     local ICON_DISTANCE_MARKER_DISPLAY_MODE_DEFAULT_BY_SETTING = {
         show_explosive_barrels = "icon_only",
         show_fire_barrels = "icon_only",
+        show_pox_gas_corals = "icon_only",
         show_mission_objective_scanner = "icon_only",
         show_mission_objective_hacking = "icon_only",
         show_mission_objective_servo_skull = "icon_only",
@@ -390,6 +407,9 @@ return function(env)
         pickup_heretic_idol = "environment_group",
         hazard_explosive_barrel = "environment_group",
         hazard_fire_barrel = "environment_group",
+        hazard_pox_gas_coral = "environment_group",
+        hazard_pox_gas_coral_warning = "environment_group",
+        hazard_pox_gas_coral_active = "environment_group",
         pickup_ammo_cache_deployable = "deployables_group",
         medical_crate_deployable = "deployables_group",
         broker_stimm_field_crate_deployable = "deployables_group",
@@ -613,6 +633,12 @@ return function(env)
     local SAFEROUTE_WRONG_SELECTION_PRIORITY = 580
     local SAFEROUTE_SAFE_RENDER_LAYER = 5
     local SAFEROUTE_WRONG_RENDER_LAYER = 4
+    --- Nurgle coral render layer, below every other marker.
+    -- A Pox Gas mission puts dozens of corals on the radar at once, so they draw in a band of
+    -- their own between the map geometry and the lowest layer any other marker uses, an enemy's
+    -- threat flash three below the icons of layer 0. A coral's own highest layer, its vertical
+    -- arrow three above its icon, still lies below that flash.
+    local POX_GAS_CORAL_RENDER_LAYER = -7
 
     --- Returns the default icon size in pixels of an enemy category.
     -- string: category enemy category
@@ -1246,11 +1272,15 @@ return function(env)
     }
 
 
-    --- Kinds the game already marks on screen.
-    -- A radar marker is still useful for them, but a second highlight bracket around the same
-    -- object is not, so they never get a nearby highlight.
+    --- Kinds that never get a nearby highlight.
+    -- The game already marks the servo skull on screen; a radar marker is still useful for it,
+    -- but a second highlight bracket around the same object is not. A Nurgle coral is a hazard
+    -- to read on the radar, with nothing to pick up or use.
     NEARBY_HIGHLIGHT_EXCLUDED_KINDS = {
         mission_objective_servo_skull = true,
+        hazard_pox_gas_coral = true,
+        hazard_pox_gas_coral_warning = true,
+        hazard_pox_gas_coral_active = true,
     }
 
     --- Nearby highlight toggle, and the toggle for its distance text, of each settings group.
@@ -1764,6 +1794,10 @@ return function(env)
 
         if kind == "saferoute_wrong" then
             return SAFEROUTE_WRONG_RENDER_LAYER
+        end
+
+        if POX_GAS_MARKER_KINDS[kind] then
+            return POX_GAS_CORAL_RENDER_LAYER
         end
 
         if kind == "player_teammate" then
