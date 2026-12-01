@@ -5,7 +5,8 @@
 -- radar shape, so a triangle that cannot touch the shape is dropped before it is projected.
 -- The others are binned into below, current and above floor bands, drawn in that order with
 -- their own configurable colours, so lower floors sit under the current floor and the floor
--- above veils it.
+-- above veils it. In a Pox Gas mission the floor in active gas, as `Radar_pox_gas.lua` reports
+-- it, is tinted over each band's fill before the next band is drawn.
 --
 -- Explicit module loaded by `ui/Radar_hud_element.lua` through `mod:io_dofile`; the chunk
 -- returns `RadarNavmesh`. The geometry itself comes from `mod:ensure_navmesh_geometry`
@@ -47,6 +48,8 @@ local Quaternion_forward = Quaternion and Quaternion.forward
 local NAVMESH_CURRENT_FALLBACK_COLOR = { 80, 101, 133, 96 }
 local NAVMESH_BELOW_FALLBACK_COLOR = { 55, 120, 98, 76 }
 local NAVMESH_ABOVE_FALLBACK_COLOR = { 32, 120, 150, 185 }
+--- Tint of the floor in active Pox Gas until the colour runtime is available.
+local NAVMESH_POX_GAS_FALLBACK_COLOR = { 90, 130, 220, 40 }
 local NAVMESH_DEFAULT_RANGE_ABOVE = 7
 local NAVMESH_DEFAULT_RANGE_BELOW = 7
 local NAVMESH_OVERVIEW_RANGE = 30
@@ -99,6 +102,12 @@ local _sel_t = -math_huge
 --- Scratch buffers reused every frame for the bucket query and the per-band triangle indices.
 local _scratch_buckets = {}
 local _below_idx, _current_idx, _above_idx = {}, {}, {}
+--- Triangles of the visible set that lie in active Pox Gas, the cover revision they were picked
+-- for, and the per-band scratch lists of one frame.
+local _gas_visible = {}
+local _gas_visible_count = 0
+local _gas_cover_revision = nil
+local _gas_below_idx, _gas_current_idx, _gas_above_idx = {}, {}, {}
 --- Draw timing and failure state; a gameplay time lower than the last draw means a new session.
 local _last_draw_t = -math_huge
 local _failed_until_t = -math_huge
@@ -112,6 +121,7 @@ local _metric_draw_ms = 0
 local _metric_band_below = 0
 local _metric_band_current = 0
 local _metric_band_above = 0
+local _metric_gas = 0
 local _next_metrics_log_t = 0
 --- Whether the layer was active on the previous `RadarNavmesh.is_active` call.
 local _was_active = false
@@ -358,7 +368,7 @@ local function _log_metrics(geometry, t)
     _next_metrics_log_t = t + METRICS_LOG_INTERVAL
 
     mod:info(string_format(
-        "[Radar] navmesh layer | cached=%d candidates=%d selected=%d bands(b/c/a)=%d/%d/%d drawn=%d select_ms=%.2f draw_ms=%.2f build_ms=%.2f",
+        "[Radar] navmesh layer | cached=%d candidates=%d selected=%d bands(b/c/a)=%d/%d/%d drawn=%d gas=%d select_ms=%.2f draw_ms=%.2f build_ms=%.2f",
         geometry.count,
         _metric_candidates,
         _metric_selected,
@@ -366,6 +376,7 @@ local function _log_metrics(geometry, t)
         _metric_band_current,
         _metric_band_above,
         _metric_drawn,
+        _metric_gas,
         _metric_selection_ms,
         _metric_draw_ms,
         tonumber(geometry.build_ms) or -1
@@ -376,6 +387,165 @@ end
 local function _invalidate_selection()
     _visible_count = 0
     _sel_revision = -1
+    _gas_visible_count = 0
+    _gas_cover_revision = nil
+end
+
+-- ----------------------------------------------------------------------------
+-- Pox Gas tint
+-- ----------------------------------------------------------------------------
+
+--- Picks the triangles of the visible set that the Pox Gas floor cover lists.
+-- Runs when the visible set or the cover changed, so a frame only walks the covered triangles.
+-- tab: cover map from triangle index to true or to its inside pieces
+local function _select_gas_triangles(cover)
+    local visible = _visible
+    local gas_visible = _gas_visible
+    local n = 0
+
+    for k = 1, _visible_count do
+        local i = visible[k]
+
+        if cover[i] ~= nil then
+            n = n + 1
+            gas_visible[n] = i
+        end
+    end
+
+    _gas_visible_count = n
+end
+
+--- Bins the covered triangles into the floor bands, with the shape and height tests of the floor itself.
+-- tab: geometry navmesh geometry buffers
+-- number: origin_x player x
+-- number: origin_y player y
+-- number: origin_z player z
+-- number: forward_x x of the radar's forward direction
+-- number: forward_y y of the radar's forward direction
+-- number: range radar range in metres
+-- bool: is_circle whether the radar is a circle
+-- treturn: int covered triangles in the band below
+-- treturn: int covered triangles in the current band
+-- treturn: int covered triangles in the band above
+local function _bin_gas_triangles(geometry, origin_x, origin_y, origin_z, forward_x, forward_y, range, is_circle)
+    local gas_visible = _gas_visible
+    local mid_x, mid_y, mid_z = geometry.mid_x, geometry.mid_y, geometry.mid_z
+    local radius = geometry.radius
+    local below_idx, current_idx, above_idx = _gas_below_idx, _gas_current_idx, _gas_above_idx
+    local below_n, current_n, above_n = 0, 0, 0
+    local current_half = NAVMESH_CURRENT_FLOOR_HALF_DZ
+
+    for k = 1, _gas_visible_count do
+        local i = gas_visible[k]
+        local dx = mid_x[i] - origin_x
+        local dy = mid_y[i] - origin_y
+        local reach = range + radius[i]
+        local in_shape
+
+        if is_circle then
+            in_shape = dx * dx + dy * dy <= reach * reach
+        else
+            local along_right = dx * forward_y - dy * forward_x
+            local along_forward = dx * forward_x + dy * forward_y
+
+            in_shape = along_right <= reach and along_right >= -reach
+                and along_forward <= reach and along_forward >= -reach
+        end
+
+        if in_shape then
+            local dz = mid_z[i] - origin_z
+
+            if dz > current_half then
+                above_n = above_n + 1
+                above_idx[above_n] = i
+            elseif dz < -current_half then
+                below_n = below_n + 1
+                below_idx[below_n] = i
+            else
+                current_n = current_n + 1
+                current_idx[current_n] = i
+            end
+        end
+    end
+
+    return below_n, current_n, above_n
+end
+
+--- Draws the Pox Gas tint of one floor band over that band's fill.
+-- A wholly covered triangle is drawn again in the tint colour, a cut one only as its inside
+-- pieces, projected and clipped like the floor.
+-- param: gui GUI to draw into
+-- int: layer GUI draw layer
+-- param: color engine `Color` of the tint, made in this frame
+-- bool: is_circle whether the radar is a circle
+-- number: limit circle radius or square half size
+-- number: limit_sq `limit` squared
+-- number: ui_scale UI scale applied to the final screen positions
+-- number: center_x radar centre x in unscaled UI pixels
+-- number: center_y radar centre y in unscaled UI pixels
+-- tab: geometry navmesh geometry buffers
+-- tab: cover map from triangle index to true or to its inside pieces
+-- tab: idx covered triangles of the band
+-- int: count number of triangles in `idx`
+-- number: origin_x player x
+-- number: origin_y player y
+-- number: right_x x of the scaled right axis
+-- number: right_y y of the scaled right axis
+-- number: down_x x of the scaled down axis
+-- number: down_y y of the scaled down axis
+-- treturn: int number of `Gui.triangle` calls made
+local function _draw_gas_triangles(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y,
+                                   geometry, cover, idx, count, origin_x, origin_y, right_x, right_y, down_x, down_y)
+    local clip_and_emit = _clip_and_emit
+    local ax, ay = geometry.ax, geometry.ay
+    local bx, by = geometry.bx, geometry.by
+    local cx, cy = geometry.cx, geometry.cy
+    local drawn = 0
+
+    for k = 1, count do
+        local i = idx[k]
+        local pieces = cover[i]
+
+        if pieces == true then
+            local dx = ax[i] - origin_x
+            local dy = ay[i] - origin_y
+            local sx1 = dx * right_x + dy * right_y
+            local sy1 = dx * down_x + dy * down_y
+
+            dx = bx[i] - origin_x
+            dy = by[i] - origin_y
+
+            local sx2 = dx * right_x + dy * right_y
+            local sy2 = dx * down_x + dy * down_y
+
+            dx = cx[i] - origin_x
+            dy = cy[i] - origin_y
+
+            drawn = drawn + clip_and_emit(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x,
+                center_y, sx1, sy1, sx2, sy2, dx * right_x + dy * right_y, dx * down_x + dy * down_y)
+        elseif pieces ~= nil then
+            for p = 1, pieces.n, 6 do
+                local dx = pieces[p] - origin_x
+                local dy = pieces[p + 1] - origin_y
+                local sx1 = dx * right_x + dy * right_y
+                local sy1 = dx * down_x + dy * down_y
+
+                dx = pieces[p + 2] - origin_x
+                dy = pieces[p + 3] - origin_y
+
+                local sx2 = dx * right_x + dy * right_y
+                local sy2 = dx * down_x + dy * down_y
+
+                dx = pieces[p + 4] - origin_x
+                dy = pieces[p + 5] - origin_y
+
+                drawn = drawn + clip_and_emit(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x,
+                    center_y, sx1, sy1, sx2, sy2, dx * right_x + dy * right_y, dx * down_x + dy * down_y)
+            end
+        end
+    end
+
+    return drawn
 end
 
 -- ----------------------------------------------------------------------------
@@ -865,8 +1035,11 @@ end
 -- radar shape is dropped, which the clipper would have done at a much higher cost. The rest
 -- have their vertices projected onto the camera's right and forward axes, scaled by
 -- `projection_radius / range` and clipped to the radar shape; bands with a zero alpha colour
--- are skipped. In debug mode, a draw that `_probe_phase` picks also writes the live floor probe
--- with the same axes.
+-- are skipped. While `mod:get_pox_gas_floor_cover` reports floor in active Pox Gas, each drawn
+-- band's covered triangles follow its fill in the tint colour, on the same layer, so the next
+-- band still lies over them; without a cover the draw is the same as without the feature. In
+-- debug mode, a draw that `_probe_phase` picks also writes the live floor probe with the same
+-- axes.
 -- tab: ui_renderer active UI renderer
 -- number: t gameplay time
 -- !Vector3: player_pos player position
@@ -954,6 +1127,21 @@ local function _draw_geometry(ui_renderer, t, player_pos, rotation, center_x, ce
         end
     end
 
+    local get_pox_gas_floor_cover = mod.get_pox_gas_floor_cover
+    local gas_cover, gas_cover_revision = nil, nil
+
+    if get_pox_gas_floor_cover then
+        gas_cover, gas_cover_revision = get_pox_gas_floor_cover(mod, geometry)
+    end
+
+    if gas_cover == nil then
+        _gas_visible_count = 0
+        _gas_cover_revision = nil
+    elseif refreshed or gas_cover_revision ~= _gas_cover_revision then
+        _select_gas_triangles(gas_cover)
+        _gas_cover_revision = gas_cover_revision
+    end
+
     local probe_phase = debug_mode and _probe_phase(t, range, projection_radius, radar_style) or nil
 
     if _visible_count == 0 then
@@ -1037,6 +1225,20 @@ local function _draw_geometry(ui_renderer, t, player_pos, rotation, center_x, ce
     _metric_band_current = current_n
     _metric_band_above = above_n
 
+    local color_gas = nil
+    local gas_below_n, gas_current_n, gas_above_n = 0, 0, 0
+    local gas_drawn = 0
+
+    if _gas_visible_count > 0 then
+        local gas = _band_widget_color("radar_navmesh_pox_gas", NAVMESH_POX_GAS_FALLBACK_COLOR)
+
+        if (gas[1] or 0) > 0 then
+            color_gas = Color(gas[1], gas[2] or 255, gas[3] or 255, gas[4] or 255)
+            gas_below_n, gas_current_n, gas_above_n = _bin_gas_triangles(geometry, origin_x, origin_y, origin_z,
+                forward_x, forward_y, range, is_circle)
+        end
+    end
+
     for band = 1, 3 do
         local idx, count, color
 
@@ -1072,8 +1274,28 @@ local function _draw_geometry(ui_renderer, t, player_pos, rotation, center_x, ce
                 drawn = drawn + clip_and_emit(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x,
                     center_y, sx1, sy1, sx2, sy2, sx3, sy3)
             end
+
+            if color_gas then
+                local gas_idx, gas_count
+
+                if band == 1 then
+                    gas_idx, gas_count = _gas_below_idx, gas_below_n
+                elseif band == 2 then
+                    gas_idx, gas_count = _gas_current_idx, gas_current_n
+                else
+                    gas_idx, gas_count = _gas_above_idx, gas_above_n
+                end
+
+                if gas_count > 0 then
+                    gas_drawn = gas_drawn + _draw_gas_triangles(gui, layer, color_gas, is_circle, limit, limit_sq,
+                        ui_scale, center_x, center_y, geometry, gas_cover, gas_idx, gas_count, origin_x, origin_y,
+                        right_x, right_y, down_x, down_y)
+                end
+            end
         end
     end
+
+    drawn = drawn + gas_drawn
 
     mod:radar_profiler_value("draw_geometry_selected", visible_count)
     mod:radar_profiler_value("draw_geometry_in_shape", below_n + current_n + above_n)
@@ -1081,6 +1303,7 @@ local function _draw_geometry(ui_renderer, t, player_pos, rotation, center_x, ce
 
     if draw_start then
         _metric_drawn = drawn
+        _metric_gas = gas_drawn
         _metric_draw_ms = (os_clock() - draw_start) * 1000
         _log_metrics(geometry, t)
     end

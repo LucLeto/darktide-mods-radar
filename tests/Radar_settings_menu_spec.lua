@@ -433,6 +433,70 @@ for _, kind in ipairs({ "saferoute_safe", "saferoute_wrong" }) do
 end
 
 check(parent_id("saferoute_icon_scale") == "saferoute_group", "the SafeRoute markers have no icon size slider")
+
+-- Pox Gas has two settings of its own. The Nurgle corals are an Environment marker right after the
+-- barrels, shown by default, with one colour per phase under the dropdown and none for the parts
+-- that are not settings. The floor tint is a Map Geometry checkbox right after the floor ranges,
+-- on by default, that owns its colour.
+local coral_widget = widget_by_id.show_pox_gas_corals or {}
+local coral_colors = coral_widget.sub_widgets or {}
+local environment_widgets = (widget_by_id.environment_group or {}).sub_widgets or {}
+local geometry_widgets = (widget_by_id.radar_map_geometry_group or {}).sub_widgets or {}
+local coral_follows_barrels = false
+local tint_follows_ranges = false
+
+for i = 2, #environment_widgets do
+    if environment_widgets[i].setting_id == "show_pox_gas_corals" then
+        coral_follows_barrels = environment_widgets[i - 1].setting_id == "show_fire_barrels"
+    end
+end
+
+for i = 2, #geometry_widgets do
+    if geometry_widgets[i].setting_id == "show_pox_gas_floor" then
+        tint_follows_ranges = geometry_widgets[i - 1].setting_id == "navmesh_range_below"
+    end
+end
+
+check(coral_widget.type == "dropdown" and coral_widget.default_value == "icon_only" and coral_follows_barrels
+    and coral_widget.tooltip == "show_pox_gas_corals_tooltip",
+    "the Nurgle corals are not an Environment dropdown after the barrels with an icon only default")
+check(#(coral_widget.options or {}) == 3 and option_of("show_pox_gas_corals", "icon_distance") ~= nil
+    and option_of("show_pox_gas_corals", "off") ~= nil
+    and (option_of("show_pox_gas_corals", "icon_only") or {}).icon
+        == "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
+    "the Nurgle corals do not offer icon, icon and distance and off with the coral icon")
+check(#coral_colors == 3
+    and coral_colors[1].setting_id == "hazard_pox_gas_coral_marker_color"
+    and coral_colors[2].setting_id == "hazard_pox_gas_coral_warning_marker_color"
+    and coral_colors[3].setting_id == "hazard_pox_gas_coral_active_plate_color",
+    "the Nurgle corals do not list their plain, warning and active colours in that order")
+check(shows("show_pox_gas_corals", "icon_only", "hazard_pox_gas_coral_warning_marker_color")
+    and shows("show_pox_gas_corals", "icon_distance", "hazard_pox_gas_coral_active_plate_color")
+    and (option_of("show_pox_gas_corals", "off") or {}).show_widgets == nil,
+    "the coral colours do not follow the coral marker")
+check(widget_by_id.hazard_pox_gas_coral_active_marker_color == nil
+    and widget_by_id.hazard_pox_gas_coral_warning_plate_color == nil
+    and widget_by_id.hazard_pox_gas_coral_warning_frame_color == nil
+    and widget_by_id.hazard_pox_gas_coral_active_frame_color == nil,
+    "a fixed part of a coral marker became a setting")
+check((coral_colors[2] or {}).title == "pox_gas_coral_warning_color_title"
+    and (coral_colors[3] or {}).title == "pox_gas_coral_active_color_title",
+    "the coral phase colours are not titled by their phase")
+
+local tint_widget = widget_by_id.show_pox_gas_floor or {}
+local tint_default = (widget_by_id.radar_navmesh_pox_gas_color or {}).default_value or {}
+
+check(tint_widget.type == "checkbox" and tint_widget.default_value == true and tint_follows_ranges
+    and tint_widget.tooltip == "show_pox_gas_floor_tooltip",
+    "the Pox Gas floor tint is not a Map Geometry checkbox after the floor ranges that is on by default")
+check(parent_id("radar_navmesh_pox_gas_color") == "show_pox_gas_floor",
+    "the Pox Gas tint colour does not hide with its toggle")
+check((tint_default[1] or 0) > 0 and (tint_default[1] or 255) < 255
+    and (tint_default[3] or 0) > (tint_default[2] or 0) and (tint_default[3] or 0) > (tint_default[4] or 0),
+    "the Pox Gas tint does not default to a translucent green")
+check(parent_id("radar_navmesh_color") == "map_geometry_source"
+    and shows("map_geometry_source", "auto", "radar_navmesh_above_color"),
+    "the floor band colours moved with the Pox Gas tint")
 check(shows("show_players", "dot_only", "show_player_state_icons")
     and shows("show_players", "marked_icon", "player_marker_range_mode")
     and option_of("show_players", "off").show_widgets == nil,

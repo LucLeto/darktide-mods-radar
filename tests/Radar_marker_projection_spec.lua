@@ -78,6 +78,7 @@ local function new_harness()
         KIND_TO_SETTING = {},
         RESPAWN_MARKER_KINDS = {},
         SAFEROUTE_MARKER_KINDS = {},
+        POX_GAS_MARKER_KINDS = {},
         NEARBY_HIGHLIGHT_SETTING_BY_GROUP = {},
         CLASS = { InputService = {} },
         Quaternion = {

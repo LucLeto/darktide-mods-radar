@@ -12,9 +12,12 @@
 -- `Radar_hud_widgets.lua`, map geometry from `Radar_navmesh_renderer.lua` and
 -- `Radar_strikemap_geometry.lua`, default colours from `Radar_color_settings.lua`.
 --
--- Layers relative to the radar's base layer are the frame (+1), map geometry (+2), brackets
--- (+4), marker icons (+5), overview legends (+30), screen highlights (+40) and the zoom
--- indicator (+50); a target's render layer is added to its bracket and icon layers. The file's main
+-- Layers relative to the radar's base layer are the frame (+1) and the map geometry (+2), which
+-- with the layers the frame renderer and the Strikemap lines add reach +5, brackets (+13), marker
+-- icons (+14), overview legends (+30), screen highlights (+40) and the zoom indicator (+50); a
+-- target's render layer is added to its bracket and icon layers. The layers a marker draws below
+-- its icon, an enemy's threat flash lowest, reach down to +11, so +6 to +10 are left to markers
+-- with a negative render layer, the Nurgle corals, which so stay under every other marker. The file's main
 -- chunk is close to LuaJIT's limit of 200 locals, so new constants belong in existing tables.
 -- classmod: HudElementRadar
 -- author: LucLeto
@@ -226,6 +229,9 @@ local OBJECTIVE_ICON_SIZE_BY_KIND = {
     -- SafeRoute draws its icon at 28 px in its 52 px frame; the same share of this one.
     saferoute_safe = 14,
     saferoute_wrong = 14,
+    -- The coral art fills its own box, like the parasite's, but has to stay readable on a filled plate.
+    hazard_pox_gas_coral_warning = 10,
+    hazard_pox_gas_coral_active = 10,
 }
 --- Fallback colours used until the configured colours are available.
 local RADAR_OUTLINE_WIDGET_COLOR = { 255, 213, 226, 206 }
@@ -553,6 +559,33 @@ local PRESENTATIONS = {
         icon = "content/ui/materials/hud/interactions/icons/barrel_explosive",
         color = _widget_color(255, 255, 110, 0),
         size = 14,
+    },
+    -- A Nurgle coral by the phase of its Pox Gas. Dormant or unread, the icon alone; warning,
+    -- the icon in the hollow frame; active, a dark icon on the filled plate in the frame. The
+    -- plate and frame colours come from the kind's own colours, so the shapes differ, not
+    -- only the colours.
+    hazard_pox_gas_coral = {
+        icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
+        color = _widget_color(255, 150, 190, 60),
+        size = 14,
+    },
+    hazard_pox_gas_coral_warning = {
+        icon = OBJECTIVE_FRAME_ICON,
+        plate_icon = OBJECTIVE_PLATE_ICON,
+        overlay_icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
+        color = _widget_color(255, 255, 190, 40),
+        size = OBJECTIVE_FRAME_SIZE,
+        background_base_size = OBJECTIVE_FRAME_SIZE,
+        overlay_base_size = OBJECTIVE_ICON_SIZE_BY_KIND.hazard_pox_gas_coral_warning,
+    },
+    hazard_pox_gas_coral_active = {
+        icon = OBJECTIVE_FRAME_ICON,
+        plate_icon = OBJECTIVE_PLATE_ICON,
+        overlay_icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
+        color = _widget_color(255, 16, 18, 20),
+        size = OBJECTIVE_FRAME_SIZE,
+        background_base_size = OBJECTIVE_FRAME_SIZE,
+        overlay_base_size = OBJECTIVE_ICON_SIZE_BY_KIND.hazard_pox_gas_coral_active,
     },
     pickup_unknown = {
         icon = "content/ui/materials/icons/traits/empty",
@@ -4121,7 +4154,7 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
     local draw_marker_facing_chevron = RadarHudRenderer.draw_marker_facing_chevron
     local draw_marker_value_text = _draw_marker_value_text
     local snap_center = _snap_center
-    local base_icon_z = z + 5
+    local base_icon_z = z + 14
     local projection_radius = radius - 8
     local radar_style = _current_radar_style()
     local live_camera_rotation = mod.get_hud_player_camera_rotation and mod:get_hud_player_camera_rotation(self)
@@ -4248,7 +4281,7 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
 
                 local widget = marker_widgets[next_widget_index]
                 local render_layer = tonumber(target.render_layer) or 0
-                local bracket_z = z + 4 + render_layer
+                local bracket_z = z + 13 + render_layer
                 local icon_z = base_icon_z + render_layer
                 local bracket_color = _target_bracket_color(target, visual)
                 local accent_color = bracket_color or visual and visual.color or nil
