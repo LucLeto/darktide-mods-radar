@@ -2870,6 +2870,7 @@ return function(env)
         end
 
         _debug_log_scan()
+        _capture_liquid_areas()
     end
 
     -- ----------------------------------------------------------------------------
@@ -2913,6 +2914,7 @@ return function(env)
         _reset_respawn_rewind_state()
         _reset_safe_route_state()
         _reset_pox_gas_state()
+        _reset_liquid_area_state()
         _reset_highlight_outlines()
         mod._overview_mode_active = false
         mod._overview_zoom_range = _normalize_overview_zoom_range(mod:get("overview_zoom_range"))

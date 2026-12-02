@@ -2040,6 +2040,54 @@ for _, key in ipairs({ "show_pox_gas_floor", "show_pox_gas_floor_tooltip", "rada
     end
 end
 
+-- The liquid area capture is installed with the feature modules, runs at the end of every scan
+-- once the scan's cost is taken, is cleared by the mission reset and is held to the lints above.
+do
+    local liquid_areas_source = assert(io.open("Radar/scripts/mods/Radar/Radar_liquid_areas.lua")):read("*a")
+    local install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_liquid_areas", shared_env)', 1, true)
+    local locals = 0
+
+    for _ in liquid_areas_source:gmatch(LF .. "    local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200, "Radar_liquid_areas.lua declares " .. locals .. " top level locals; LuaJIT allows 200")
+    check_declared_aliases(liquid_areas_source, "Radar_liquid_areas.lua")
+    check_local_use_before_declaration(liquid_areas_source, "Radar_liquid_areas.lua")
+
+    check(install_at ~= nil and pox_gas_install_at ~= nil and navmesh_install_at ~= nil
+        and pox_gas_install_at < install_at and install_at < navmesh_install_at,
+        "the liquid area capture is not installed with the feature modules")
+    check(tracking_source:find("        _debug_log_scan()" .. LF .. "        _capture_liquid_areas()" .. LF .. "    end",
+        1, true) ~= nil,
+        "the liquid area capture does not run at the end of every scan, once the scan's cost is taken")
+    check(tracking_source:find("        _reset_liquid_area_state()" .. LF, 1, true) ~= nil,
+        "the mission reset does not clear the liquid area capture")
+
+    -- Debug logs gate everything; the setting is asked first and the game is read last.
+    local capture_body = liquid_areas_source:match("function _capture_liquid_areas%(%)(.-)" .. LF .. "    end") or ""
+    local gate_at = capture_body:find('if mod:get("debug_mode") ~= true then', 1, true)
+    local clock_at = capture_body:find("_safe_gameplay_time()", 1, true)
+    local run_at = capture_body:find("pcall(_capture)", 1, true)
+
+    check(gate_at ~= nil and clock_at ~= nil and run_at ~= nil and gate_at < clock_at and clock_at < run_at,
+        "the liquid area capture reads the game before it asks for the debug logs")
+
+    -- A reader only; nothing of the game is hooked, deleted or cleared, and the host's own
+    -- query, which a client's extension lacks, is not what the cells are read through.
+    check(liquid_areas_source:find(":hook", 1, true) == nil
+        and liquid_areas_source:find("mark_for_deletion", 1, true) == nil
+        and liquid_areas_source:find("remove_any_cell", 1, true) == nil
+        and liquid_areas_source:find("is_position_inside", 1, true) == nil,
+        "the liquid area capture hooks or drives the game's liquid areas, or asks the host's own query")
+    check(liquid_areas_source:find('rawget(extension, "_flow")', 1, true) ~= nil
+        and liquid_areas_source:find('rawget(extension, "_area_template_name")', 1, true) ~= nil,
+        "a patch's cells and template are not read from the extension's own fields")
+    check(liquid_areas_source:find("local ROW_PER_CELL = math_sqrt(3) * 0.5", 1, true) ~= nil,
+        "a cell's depth is not the row distance of the game's hex grid")
+end
+
 if #problems > 0 then
     for i = 1, #problems do
         io.write("FAIL ", problems[i], "\n")
