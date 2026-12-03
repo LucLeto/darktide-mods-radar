@@ -406,10 +406,6 @@ local MARKER_DROPDOWN_PRESENTATIONS = {
         icon = "content/ui/materials/hud/interactions/icons/barrel_explosive",
         icon_colour = RadarColorSettings.default_marker_color("hazard_fire_barrel"),
     },
-    show_pox_gas_corals = {
-        icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
-        icon_colour = RadarColorSettings.default_marker_color("hazard_pox_gas_coral"),
-    },
     show_large_ammunition_crate = {
         icon = "content/ui/materials/hud/interactions/icons/pocketable_ammo",
         icon_colour = RadarColorSettings.default_marker_color("pickup_large_ammunition_crate"),
@@ -1994,11 +1990,6 @@ return {
                                     step_size_value = 1,
                                 },
                                 {
-                                    setting_id = "show_pox_gas_floor",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
                                     setting_id = "strikemap_geometry_in_overview",
                                     type = "checkbox",
                                     default_value = true,
@@ -2133,7 +2124,6 @@ return {
                                 _elevation_fade_category_checkbox("elevation_fade_environment"),
                                 _icon_distance_off_dropdown("show_explosive_barrels", "icon_only"),
                                 _icon_distance_off_dropdown("show_fire_barrels", "icon_only"),
-                                _icon_distance_off_dropdown("show_pox_gas_corals", "icon_only"),
                                 {
                                     setting_id = "show_medicae_station",
                                     type = "checkbox",
@@ -2153,6 +2143,47 @@ return {
                                 },
                                 {
                                     setting_id = "show_heretic_idol",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                            },
+                        },
+                        {
+                            setting_id = "hazards_group",
+                            type = "group",
+                            sub_widgets = {
+                                {
+                                    setting_id = "show_pox_gas_indicator",
+                                    type = "checkbox",
+                                    default_value = true,
+                                    sub_widgets = {
+                                        {
+                                            setting_id = "pox_gas_indicator_angle",
+                                            type = "numeric",
+                                            default_value = 135,
+                                            range = { 0, 359 },
+                                            decimals_number = 0,
+                                            step_size_value = 1,
+                                        },
+                                    },
+                                },
+                                {
+                                    setting_id = "show_pox_gas_floor",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_fire_patches",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_gas_patches",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_slime_patches",
                                     type = "checkbox",
                                     default_value = true,
                                 },

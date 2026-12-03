@@ -1,20 +1,28 @@
--- Pox Gas on the radar: Nurgle coral markers by phase and the tint of Live scan floor in active gas.
+-- Pox Gas on the radar: the mission's gas zones as floor blocks, and the hazard indicator.
 -- Installs the real Pox Gas module into a fake shared environment with a fake mutator manager,
--- component system, fog and coral components and gas volumes, and draws its floor cover with the
--- real navmesh renderer and triangle clipper against a recording GUI.
+-- component system, fog components and gas volumes. Its zones are drawn with the real patch
+-- renderer and triangle clipper against a recording GUI, and its indicator state with the real
+-- indicator against a recording UI renderer.
 
 local POX_GAS_PATH = "Radar/scripts/mods/Radar/Radar_pox_gas.lua"
-local RENDERER_PATH = "Radar/scripts/mods/Radar/ui/Radar_navmesh_renderer.lua"
-local CLIPPER_PATH = "Radar/scripts/mods/Radar/ui/Radar_triangle_clipper.lua"
+local RENDERER_PATH = "Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua"
+local INDICATOR_PATH = "Radar/scripts/mods/Radar/ui/Radar_pox_gas_indicator.lua"
 
-local CORAL_KIND = "hazard_pox_gas_coral"
-local CORAL_WARNING_KIND = "hazard_pox_gas_coral_warning"
-local CORAL_ACTIVE_KIND = "hazard_pox_gas_coral_active"
+-- The game's warning time, and the cells the module may sample in one scan; the row that reaches
+-- a budget is finished first.
+local WARNING_DURATION = 8.5
+local IDLE_SAMPLE_BUDGET = 256
+local NEEDED_SAMPLE_BUDGET = 1024
 
--- What the module may sample in one call of the floor cover, plus the triangle that reaches the
--- budget, which is finished first.
-local SAMPLE_BUDGET = 256
-local SAMPLE_BUDGET_SLACK = 64
+-- The indicator states, and the family a zone is coloured by.
+local SAFE, POTENTIAL, IMMINENT, ACTIVE = 1, 2, 3, 4
+local POX_GAS_FAMILY = 5
+
+-- The game runs LuaJIT with the JIT compiler off. Off here as well, so the tests that count what
+-- a scan or a draw creates do not count compiled traces.
+if jit then
+    jit.off()
+end
 
 table.clear = table.clear or function(t)
     for key in pairs(t) do
@@ -41,175 +49,35 @@ local function assert_nil(actual, message)
 end
 
 local function assert_near(expected, actual, tolerance, message)
-    if actual == nil or math.abs(expected - actual) > tolerance then
-        error(string.format("%s: expected %.4f within %.4f, got %s", message or "values differ", expected, tolerance,
-            tostring(actual)), 2)
+    if type(actual) ~= "number" or math.abs(expected - actual) > tolerance then
+        error((message or "values differ") .. ": expected " .. tostring(expected) .. " within " .. tostring(tolerance)
+            .. ", got " .. tostring(actual), 2)
     end
 end
 
--- ------------------------------------------------------------------------------------------
--- Geometry helpers
--- ------------------------------------------------------------------------------------------
+--- Kilobytes that `count` calls of `step` create while the collector is stopped.
+-- `collectgarbage("count")` also counts Lua's own stack. A full collection can halve that stack, and
+-- the first call deep enough grows it back once, which is nothing the code under test creates. What
+-- the calls themselves create shows in every batch, so the smaller of two batches is returned.
+local function created_kilobytes(count, step)
+    local created = math.huge
 
---- Geometry in the shape `Radar_navmesh.lua` builds, with one bucket per 16 m cell.
-local function new_geometry(triangles, revision)
-    local geometry = {
-        ax = {}, ay = {}, az = {},
-        bx = {}, by = {}, bz = {},
-        cx = {}, cy = {}, cz = {},
-        mid_x = {}, mid_y = {}, mid_z = {},
-        radius = {},
-        count = #triangles,
-        max_radius = 0,
-        cell_size = 16,
-        buckets = {},
-        revision = revision or 1,
-    }
+    collectgarbage("collect")
+    collectgarbage("stop")
 
-    for i = 1, #triangles do
-        local t = triangles[i]
-        local mid_x = (t[1] + t[4] + t[7]) / 3
-        local mid_y = (t[2] + t[5] + t[8]) / 3
-        local radius = 0
+    for _ = 1, 2 do
+        local kilobytes = collectgarbage("count")
 
-        geometry.ax[i], geometry.ay[i], geometry.az[i] = t[1], t[2], t[3]
-        geometry.bx[i], geometry.by[i], geometry.bz[i] = t[4], t[5], t[6]
-        geometry.cx[i], geometry.cy[i], geometry.cz[i] = t[7], t[8], t[9]
-        geometry.mid_x[i], geometry.mid_y[i] = mid_x, mid_y
-        geometry.mid_z[i] = (t[3] + t[6] + t[9]) / 3
-
-        for v = 0, 2 do
-            local dx, dy = t[v * 3 + 1] - mid_x, t[v * 3 + 2] - mid_y
-
-            radius = math.max(radius, math.sqrt(dx * dx + dy * dy))
+        for _ = 1, count do
+            step()
         end
 
-        geometry.radius[i] = radius
-        geometry.max_radius = math.max(geometry.max_radius, radius)
-
-        local key = math.floor(mid_x / 16) .. ":" .. math.floor(mid_y / 16)
-        local bucket = geometry.buckets[key]
-
-        if not bucket then
-            bucket = {}
-            geometry.buckets[key] = bucket
-        end
-
-        bucket[#bucket + 1] = i
+        created = math.min(created, collectgarbage("count") - kilobytes)
     end
 
-    return geometry
-end
+    collectgarbage("restart")
 
---- A flat floor of square cells cut into two triangles each.
-local function grid_floor(x0, y0, x1, y1, step, z, triangles)
-    triangles = triangles or {}
-
-    local x = x0
-
-    while x < x1 - 1e-9 do
-        local y = y0
-
-        while y < y1 - 1e-9 do
-            triangles[#triangles + 1] = { x, y, z, x + step, y, z, x + step, y + step, z }
-            triangles[#triangles + 1] = { x, y, z, x + step, y + step, z, x, y + step, z }
-            y = y + step
-        end
-
-        x = x + step
-    end
-
-    return triangles
-end
-
-local function polygon_area(points)
-    local area = 0
-    local n = #points / 2
-
-    for i = 1, n do
-        local j = i % n + 1
-
-        area = area + points[i * 2 - 1] * points[j * 2] - points[j * 2 - 1] * points[i * 2]
-    end
-
-    return math.abs(area) * 0.5
-end
-
---- Clips a convex polygon to one side of an axis-aligned line (Sutherland-Hodgman step).
-local function clip_axis(points, axis, limit, keep_below)
-    local out = {}
-    local n = #points / 2
-
-    for i = 1, n do
-        local j = i % n + 1
-        local px, py = points[i * 2 - 1], points[i * 2]
-        local qx, qy = points[j * 2 - 1], points[j * 2]
-        local pd = (axis == 1 and px or py) - limit
-        local qd = (axis == 1 and qx or qy) - limit
-
-        if not keep_below then
-            pd, qd = -pd, -qd
-        end
-
-        if pd <= 0 then
-            out[#out + 1] = px
-            out[#out + 1] = py
-        end
-
-        if (pd <= 0) ~= (qd <= 0) then
-            local f = pd / (pd - qd)
-
-            out[#out + 1] = px + (qx - px) * f
-            out[#out + 1] = py + (qy - py) * f
-        end
-    end
-
-    return out
-end
-
---- Area of a triangle's part inside a rectangle, seen from above.
-local function area_in_rect(x1, y1, x2, y2, x3, y3, rect)
-    local points = { x1, y1, x2, y2, x3, y3 }
-
-    points = clip_axis(points, 1, rect.x1, true)
-    points = #points >= 6 and clip_axis(points, 1, rect.x0, false) or points
-    points = #points >= 6 and clip_axis(points, 2, rect.y1, true) or points
-    points = #points >= 6 and clip_axis(points, 2, rect.y0, false) or points
-
-    return #points >= 6 and polygon_area(points) or 0
-end
-
---- Area a cover entry tints of its triangle.
-local function covered_area(geometry, i, entry)
-    if entry == nil then
-        return 0
-    end
-
-    if entry == true then
-        return polygon_area({ geometry.ax[i], geometry.ay[i], geometry.bx[i], geometry.by[i], geometry.cx[i],
-            geometry.cy[i] })
-    end
-
-    local area = 0
-
-    assert_true(type(entry) == "table" and type(entry.n) == "number" and entry.n % 6 == 0 and entry.n > 0,
-        "a cut triangle's pieces are not a flat list of six numbers per piece")
-
-    for p = 1, entry.n, 6 do
-        area = area + polygon_area({ entry[p], entry[p + 1], entry[p + 2], entry[p + 3], entry[p + 4], entry[p + 5] })
-    end
-
-    return area
-end
-
-local function total_covered_area(geometry, cover)
-    local area = 0
-
-    for i, entry in pairs(cover or {}) do
-        area = area + covered_area(geometry, i, entry)
-    end
-
-    return area
+    return created
 end
 
 -- ------------------------------------------------------------------------------------------
@@ -231,13 +99,47 @@ local function new_component(name, data)
     return setmetatable({ name = name, data = data or {} }, Component)
 end
 
+--- A gas volume as the engine answers for it; a box, narrowed by `inside(x, y)` where given.
+local function box_volume(x0, y0, x1, y1, bottom, top, inside)
+    return {
+        x0 = x0,
+        y0 = y0,
+        x1 = x1,
+        y1 = y1,
+        bottom = bottom,
+        top = top,
+        inside = inside,
+        height = top - bottom,
+        points = {
+            { x = x0, y = y0, z = bottom },
+            { x = x1, y = y0, z = bottom },
+            { x = x1, y = y1, z = bottom },
+            { x = x0, y = y1, z = bottom },
+        },
+    }
+end
+
+--- Whether a point lies in a volume, as the fake engine answers.
+local function volume_holds(volume, x, y, z)
+    return x >= volume.x0 and x <= volume.x1 and y >= volume.y0 and y <= volume.y1
+        and z >= volume.bottom and z <= volume.top
+        and (volume.inside == nil or volume.inside(x, y) == true)
+end
+
 --- Builds a fog unit with its fog component and, unless told otherwise, a `BuffVolume` and a volume.
--- tab: options `section`, `id`, `position`, `volume` (`x0`, `y0`, `x1`, `y1`, `bottom`, `top`; false for
+-- ?tab: options `section`, `id` (false for a fog without one), `position`, `volume` (false for
 -- none) and `buff_volume` (false for none, "inverse" for an inverted one)
 local function new_fog(options)
-    local fog = new_component("ToxicGasFog", { section = options.section or 1, id = options.id or 1 })
+    options = options or {}
+
+    local data = { section = options.section or 1, id = options.id or 1 }
+
+    if options.id == false then
+        data.id = nil
+    end
+
+    local fog = new_component("ToxicGasFog", data)
     local unit = {
-        label = "fog",
         position = options.position or { x = 0, y = 0, z = 0 },
         components = { fog },
         fog = fog,
@@ -245,7 +147,7 @@ local function new_fog(options)
     }
 
     if options.volume ~= false then
-        unit.volume = options.volume or { x0 = 0, y0 = 0, x1 = 10, y1 = 10, bottom = -1, top = 3 }
+        unit.volume = options.volume or box_volume(0, 0, 10, 10, -1, 3)
     end
 
     if options.buff_volume ~= false then
@@ -259,37 +161,46 @@ local function new_fog(options)
     return unit
 end
 
-local function new_coral(options)
-    local coral = new_component("ToxicGasCorals", { section_id = options.section or 1, id = options.id or 1 })
+--- What the game does to a cloud; its low gas, its harmful gas, which leaves the low gas flag as
+-- it is, and the end of both.
+local function warn(unit)
+    unit.fog._low_gas_created = true
+end
 
-    return {
-        label = "coral",
-        position = options.position or { x = 1, y = 2, z = 0 },
-        components = { coral },
-        coral = coral,
-    }
+local function activate(unit)
+    unit.fog._volume_enabled = true
+end
+
+local function switch_off(unit)
+    unit.fog._volume_enabled = false
+    unit.fog._low_gas_created = false
+    unit.fog._fade_time = nil
+end
+
+--- A Radar player standing at a place.
+local function player_at(x, y, z)
+    return { usable = true, position = { x = x, y = y, z = z } }
 end
 
 --- Builds a fake shared environment with the real module installed.
--- ?tab: options `settings`, `mutators` (names of the mission's mutators; Pox Gas by default), `fogs`,
--- `corals`, `triangles` and `player`
+-- ?tab: options `settings`, `mutators` (names of the mission's mutators; Pox Gas by default),
+-- `fogs`, `player` (far from every volume by default) and `quiet` (engine stand-ins that create
+-- nothing)
 local function new_harness(options)
     options = options or {}
 
     local settings = options.settings or {}
-    local calls = { get_units = 0, get_components = 0, samples = 0, volume_points = 0, kind_enabled = 0 }
+    local calls = { get = 0, get_units = 0, get_components = 0, samples = 0, cell_samples = 0, volume_points = 0 }
     local harness = {
         settings = settings,
         calls = calls,
-        tracked_points = {},
         lines = {},
         clock = { t = 0 },
         fogs = options.fogs or {},
-        corals = options.corals or {},
         alive = {},
-        player = options.player or { usable = true, position = { x = 0, y = 0, z = 0 } },
-        geometry = new_geometry(options.triangles or {}),
-        previous_on_disabled_calls = 0,
+        player = options.player or player_at(-500, -500, 0),
+        sampled = nil,
+        previous_on_disabled = {},
     }
     local mod = {}
     local mutators = {}
@@ -298,6 +209,7 @@ local function new_harness(options)
         mutators[name] = {}
     end
 
+    harness.mutator = mutators.mutator_toxic_gas_volumes
     harness.mutator_manager = {
         _mutators = mutators,
         mutator = function(self, name)
@@ -309,11 +221,9 @@ local function new_harness(options)
         harness.alive[unit] = true
     end
 
-    for _, unit in ipairs(harness.corals) do
-        harness.alive[unit] = true
-    end
-
     function mod:get(setting_id)
+        calls.get = calls.get + 1
+
         return settings[setting_id]
     end
 
@@ -321,21 +231,8 @@ local function new_harness(options)
         harness.lines[#harness.lines + 1] = message
     end
 
-    function mod:get_navmesh_nearby_buckets(x, y, range, out_buckets)
-        local n = 0
-
-        harness.bucket_query = { x = x, y = y, range = range }
-
-        for _, bucket in pairs(harness.geometry.buckets) do
-            n = n + 1
-            out_buckets[n] = bucket
-        end
-
-        return n
-    end
-
-    mod.on_disabled = function()
-        harness.previous_on_disabled_calls = harness.previous_on_disabled_calls + 1
+    mod.on_disabled = function(...)
+        harness.previous_on_disabled[#harness.previous_on_disabled + 1] = { ... }
     end
 
     harness.component_system = {
@@ -343,10 +240,12 @@ local function new_harness(options)
             calls.get_units = calls.get_units + 1
 
             if harness.fail_get_units then
-                error("component system refused")
+                error(harness.fail_get_units)
             end
 
-            return name == "ToxicGasFog" and harness.fogs or name == "ToxicGasCorals" and harness.corals or {}
+            assert(name == "ToxicGasFog", "the units of another component were asked for")
+
+            return harness.fogs
         end,
         get_components = function(_, unit, name)
             local result = {}
@@ -363,11 +262,15 @@ local function new_harness(options)
         end,
     }
 
+    local shared_point = { x = 0, y = 0, z = 0 }
     local env = {
         mod = mod,
         Managers = { state = { mutator = harness.mutator_manager } },
-        ALIVE = harness.alive,
-        Vector3 = function(x, y, z)
+        Vector3 = options.quiet and function(x, y, z)
+            shared_point.x, shared_point.y, shared_point.z = x, y, z
+
+            return shared_point
+        end or function(x, y, z)
             return { x = x, y = y, z = z }
         end,
         Unit = {
@@ -375,20 +278,19 @@ local function new_harness(options)
                 return name == "volume" and unit.volume ~= nil
             end,
             volume_points = function(unit, name)
-                local volume = unit.volume
-
                 assert(name == "volume", "another volume was asked for")
                 calls.volume_points = calls.volume_points + 1
 
-                return {
-                    { x = volume.x0, y = volume.y0, z = volume.bottom },
-                    { x = volume.x1, y = volume.y0, z = volume.bottom },
-                    { x = volume.x1, y = volume.y1, z = volume.bottom },
-                    { x = volume.x0, y = volume.y1, z = volume.bottom },
-                }
+                if unit.volume.refuses_points then
+                    error("volume points refused")
+                end
+
+                return unit.volume.points
             end,
-            volume_height = function(unit)
-                return unit.volume.top - unit.volume.bottom
+            volume_height = function(unit, name)
+                assert(name == "volume", "another volume was asked for")
+
+                return unit.volume.height
             end,
             is_point_inside_volume = function(unit, name, point)
                 local volume = unit.volume
@@ -397,12 +299,20 @@ local function new_harness(options)
                 calls.samples = calls.samples + 1
                 unit.samples = unit.samples + 1
 
+                -- A footprint asks at cell centres; the players of these tests never stand on one.
+                if point.x % 1 == 0.5 and point.y % 1 == 0.5 then
+                    calls.cell_samples = calls.cell_samples + 1
+                end
+
+                if harness.sampled then
+                    harness.sampled[#harness.sampled + 1] = { unit = unit, x = point.x, y = point.y, z = point.z }
+                end
+
                 if volume.refuses then
                     error("volume test refused")
                 end
 
-                return point.x >= volume.x0 and point.x <= volume.x1 and point.y >= volume.y0 and point.y <= volume.y1
-                    and point.z >= volume.bottom and point.z <= volume.top
+                return volume_holds(volume, point.x, point.y, point.z)
             end,
         },
     }
@@ -414,7 +324,7 @@ local function new_harness(options)
     end
 
     env._safe_unit_alive = function(unit)
-        return unit and harness.alive[unit]
+        return unit ~= nil and harness.alive[unit] == true
     end
 
     env._safe_unit_position = function(unit)
@@ -422,7 +332,7 @@ local function new_harness(options)
             return nil
         end
 
-        return { x = unit.position.x, y = unit.position.y, z = unit.position.z }
+        return unit.position
     end
 
     env._safe_gameplay_time = function()
@@ -433,90 +343,131 @@ local function new_harness(options)
         return harness.player
     end
 
-    env._kind_enabled = function(kind)
-        calls.kind_enabled = calls.kind_enabled + 1
-        assert(kind == CORAL_KIND, "the coral setting was asked for another kind")
-
-        return settings.show_pox_gas_corals ~= "off"
-    end
-
-    env._track_point = function(id, kind, position, source, meta)
-        harness.tracked_points[id] = { kind = kind, position = position, source = source, meta = meta }
-    end
-
     assert(loadfile(POX_GAS_PATH))()(env)
 
     harness.env = env
     harness.mod = mod
 
-    --- Runs one droppable scan, after the wipe the real update loop does first.
+    --- Runs one droppable scan, at a gameplay time where one is given.
     function harness.scan(t)
         if t then
             harness.clock.t = t
         end
 
-        for id in pairs(harness.tracked_points) do
-            harness.tracked_points[id] = nil
-        end
-
         env._scan_pox_gas()
     end
 
-    --- Asks for the floor cover once, as one Live scan draw does.
-    function harness.cover()
-        return mod:get_pox_gas_floor_cover(harness.geometry)
-    end
-
-    --- Asks for the floor cover until no call takes another sample, and returns the last answer.
-    function harness.settle()
-        local cover, revision
-
+    --- Scans until a scan samples no cell, for footprints that take several scans.
+    function harness.settle(t)
         for _ = 1, 400 do
-            local before = calls.samples
+            local before = calls.cell_samples
 
-            cover, revision = harness.cover()
+            harness.scan(t)
 
-            if calls.samples == before then
-                return cover, revision
+            if calls.cell_samples == before then
+                return
             end
         end
 
         error("the footprints never finished", 2)
     end
 
-    function harness.point_of(unit)
-        for _, point in pairs(harness.tracked_points) do
-            if point.position.x == unit.position.x and point.position.y == unit.position.y then
-                return point
-            end
-        end
-
-        return nil
+    function harness.zones()
+        return mod:get_pox_gas_patches()
     end
 
-    function harness.point_count()
-        local count = 0
-
-        for _ in pairs(harness.tracked_points) do
-            count = count + 1
-        end
-
-        return count
+    function harness.indicator()
+        return mod:get_pox_gas_indicator()
     end
 
     function harness.lines_with(text)
-        local count = 0
+        local found = {}
 
         for _, line in ipairs(harness.lines) do
             if line:find(text, 1, true) then
-                count = count + 1
+                found[#found + 1] = line
             end
         end
 
-        return count
+        return found
     end
 
     return harness
+end
+
+--- The cells a zone's rectangles cover, as a count per `column:row`, and each cell's height.
+-- Raises for a rectangle that is off the metre grid or holds no cell.
+local function zone_cells(zone)
+    local cells = {}
+    local heights = {}
+    local total = 0
+
+    for r = 0, zone.rect_count * 5 - 5, 5 do
+        local rects = zone.rects
+        local x0, y0, x1, y1, z = rects[r + 1], rects[r + 2], rects[r + 3], rects[r + 4], rects[r + 5]
+
+        assert_true(x0 % 1 == 0 and y0 % 1 == 0 and x1 % 1 == 0 and y1 % 1 == 0, "a rectangle is off the metre grid")
+        assert_true(x1 > x0 and y1 > y0, "a rectangle holds no cell")
+
+        for col = x0, x1 - 1 do
+            for row = y0, y1 - 1 do
+                local key = col .. ":" .. row
+
+                cells[key] = (cells[key] or 0) + 1
+                heights[key] = z
+                total = total + 1
+            end
+        end
+    end
+
+    return cells, total, heights
+end
+
+--- The cells whose centre lies in a fog's volume at the middle of its height, by `column:row`.
+local function fog_cells(unit, cells)
+    cells = cells or {}
+
+    local volume = unit.volume
+    local z = (volume.bottom + volume.top) * 0.5
+
+    for col = math.floor(volume.x0) - 2, math.ceil(volume.x1) + 2 do
+        for row = math.floor(volume.y0) - 2, math.ceil(volume.y1) + 2 do
+            if volume_holds(volume, col + 0.5, row + 0.5, z) then
+                cells[col .. ":" .. row] = true
+            end
+        end
+    end
+
+    return cells
+end
+
+--- Raises unless a zone covers exactly the given cells, each of them once.
+local function assert_covers(expected, zone, label)
+    local cells, total = zone_cells(zone)
+    local wanted = 0
+
+    for key in pairs(expected) do
+        wanted = wanted + 1
+        assert_equal(1, cells[key] or 0, label .. ": times cell " .. key .. " is covered")
+    end
+
+    assert_equal(wanted, total, label .. ": cells covered")
+end
+
+--- A zone's rectangles as sorted `x0,y0,x1,y1@z` texts.
+local function rect_texts(zone)
+    local texts = {}
+
+    for r = 0, zone.rect_count * 5 - 5, 5 do
+        local rects = zone.rects
+
+        texts[#texts + 1] = string.format("%g,%g,%g,%g@%g", rects[r + 1], rects[r + 2], rects[r + 3], rects[r + 4],
+            rects[r + 5])
+    end
+
+    table.sort(texts)
+
+    return table.concat(texts, " ")
 end
 
 local tests = {}
@@ -531,856 +482,1405 @@ end
 
 test("outside a Pox Gas mission nothing is read, the Twins' and Expedition gas included", function()
     for _, mutators in ipairs({ {}, { "mutator_toxic_gas_twins" }, { "mutator_add_resistance" } }) do
-        local fog = new_fog({})
-        local harness = new_harness({ mutators = mutators, fogs = { fog }, corals = { new_coral({}) } })
+        local fog = new_fog()
+        local harness = new_harness({ mutators = mutators, fogs = { fog }, player = player_at(5, 5, 0) })
 
-        fog.fog._volume_enabled = true
+        activate(fog)
         harness.scan(1)
         harness.scan(2)
 
         assert_equal(0, harness.calls.get_units, "the component system was asked")
-        assert_equal(0, harness.calls.kind_enabled, "a setting was read before the gate")
-        assert_equal(0, harness.point_count(), "a coral was tracked")
-        assert_nil(harness.cover(), "a cover was reported")
+        assert_equal(0, harness.calls.get, "a setting was read before the gate")
         assert_equal(0, harness.calls.samples, "a volume was sampled")
+        assert_nil(harness.zones(), "zones were reported")
+        assert_nil(harness.indicator(), "an indicator state was reported")
     end
 
-    local harness = new_harness({ fogs = { new_fog({}) } })
+    local harness = new_harness({ fogs = { new_fog() } })
 
     harness.env.Managers.state.mutator = nil
     harness.scan(1)
     assert_equal(0, harness.calls.get_units, "the component system was asked without a mutator manager")
+    assert_nil(harness.indicator(), "an indicator state without a mutator manager")
 end)
 
 test("a Pox Gas combination is in scope through the same mutator", function()
-    local coral = new_coral({})
+    local fog = new_fog()
     local harness = new_harness({
         mutators = { "mutator_toxic_gas_volumes", "mutator_cultist_grenadier" },
-        fogs = { new_fog({}) },
-        corals = { coral },
+        fogs = { fog },
     })
 
-    harness.scan(1)
-    assert_equal(1, harness.point_count(), "the coral of a combined condition is missing")
+    activate(fog)
+    harness.settle(1)
+
+    local zones, count = harness.zones()
+
+    assert_equal(2, count, "zones of a combination")
+    assert_equal(1, zones[2].rect_count, "rectangles of the active zone")
+    assert_equal(SAFE, (harness.indicator()), "the indicator of a combination")
 end)
 
-test("with both options off nothing is discovered or drawn", function()
-    local fog = new_fog({})
-    local harness = new_harness({
-        settings = { show_pox_gas_corals = "off", show_pox_gas_floor = false },
-        fogs = { fog },
-        corals = { new_coral({}) },
-        triangles = grid_floor(0, 0, 4, 4, 1, 0),
-    })
+test("with both options off nothing of the game is read, and what was held is dropped", function()
+    local fog = new_fog()
+    local settings = { show_pox_gas_floor = false, show_pox_gas_indicator = false }
+    local harness = new_harness({ settings = settings, fogs = { fog } })
 
-    fog.fog._volume_enabled = true
+    activate(fog)
     harness.scan(1)
+    assert_equal(0, harness.calls.get_units, "the component system was asked with both options off")
+    assert_equal(2, harness.calls.get, "settings read with both options off")
+    assert_nil(harness.zones(), "zones with both options off")
+    assert_nil(harness.indicator(), "an indicator state with both options off")
 
-    assert_equal(0, harness.calls.get_units, "the component system was asked")
-    assert_equal(0, harness.point_count(), "a coral was tracked")
-    assert_nil(harness.cover(), "a cover was reported")
-    assert_equal(0, harness.calls.samples, "a volume was sampled")
+    -- An option that was never set counts as on.
+    settings.show_pox_gas_floor = nil
+    settings.show_pox_gas_indicator = nil
+    harness.settle(2)
+    assert_equal(1, harness.zones()[2].rect_count, "rectangles of the active zone")
+    assert_equal(SAFE, (harness.indicator()), "the indicator state")
+    assert_equal(1, harness.calls.volume_points, "volumes read by the first discovery")
 
-    -- Switching one on reads the mission on the next scan, and switching both off drops it again.
-    harness.settings.show_pox_gas_corals = "icon_only"
-    harness.scan(2)
-    assert_equal(1, harness.point_count(), "the coral did not appear with its option")
-    assert_nil(harness.cover(), "the floor was covered with the tint off")
-    assert_equal(0, harness.calls.samples, "a volume was sampled with the tint off")
-
-    harness.settings.show_pox_gas_corals = "off"
-
-    local asked = harness.calls.get_units
-
+    settings.show_pox_gas_floor = false
+    settings.show_pox_gas_indicator = false
     harness.scan(3)
-    assert_equal(asked, harness.calls.get_units, "the component system was asked with both options off again")
-    assert_equal(0, harness.point_count(), "a coral stayed with both options off")
+    assert_nil(harness.zones(), "zones were kept with both options off")
+    assert_nil(harness.indicator(), "the indicator state was kept with both options off")
+
+    -- Switched on again, the mission is read anew.
+    settings.show_pox_gas_floor = true
+    settings.show_pox_gas_indicator = true
+    harness.settle(4)
+    assert_equal(2, harness.calls.volume_points, "the volume was not read anew after the state was dropped")
+    assert_equal(1, harness.zones()[2].rect_count, "rectangles of the active zone after the options returned")
+
+    -- A mission whose Pox Gas ends drops the state as well.
+    harness.mutator_manager._mutators = {}
+    harness.scan(5)
+    assert_nil(harness.zones(), "zones were kept without the mutator")
+    assert_nil(harness.indicator(), "the indicator state was kept without the mutator")
+end)
+
+test("without a usable component system nothing is held", function()
+    for _, case in ipairs({ "no component system", "no unit list", "no component list" }) do
+        local fog = new_fog()
+        local harness = new_harness({ fogs = { fog }, player = player_at(5, 5, 0) })
+        local system = harness.component_system
+
+        activate(fog)
+        harness.settle(1)
+        assert_equal(ACTIVE, (harness.indicator()), case .. ": the state before the system went")
+
+        if case == "no unit list" then
+            harness.component_system = { get_components = system.get_components }
+        elseif case == "no component list" then
+            harness.component_system = { get_units_from_component_name = system.get_units_from_component_name }
+        else
+            harness.component_system = nil
+        end
+
+        harness.scan(2)
+        assert_nil(harness.zones(), case .. ": zones were kept")
+        assert_nil(harness.indicator(), case .. ": the indicator state was kept")
+
+        harness.component_system = system
+        harness.settle(3)
+        assert_equal(ACTIVE, (harness.indicator()), case .. ": the state once the system is back")
+        assert_equal(1, harness.zones()[2].rect_count, case .. ": the zone once the system is back")
+    end
 end)
 
 test("each option works without the other", function()
-    local fog = new_fog({})
-    local coral = new_coral({})
-    local triangles = grid_floor(0, 0, 4, 4, 1, 0)
-    local markers_only = new_harness({ settings = { show_pox_gas_floor = false }, fogs = { fog }, corals = { coral },
-        triangles = triangles })
+    local fog = new_fog()
+    local settings = { show_pox_gas_indicator = false }
+    local harness = new_harness({ settings = settings, fogs = { fog }, player = player_at(3.3, 4.7, 0) })
 
-    fog.fog._volume_enabled = true
-    markers_only.scan(1)
-    assert_equal(CORAL_ACTIVE_KIND, markers_only.point_of(coral).kind, "the coral without the tint")
-    assert_nil(markers_only.settle(), "the tint with its option off")
-    assert_equal(0, markers_only.calls.samples, "a volume was sampled with the tint off")
-
-    local tint_only = new_harness({ settings = { show_pox_gas_corals = "off" }, fogs = { fog }, corals = { coral },
-        triangles = triangles })
-
-    tint_only.scan(1)
-    assert_equal(0, tint_only.point_count(), "a coral was tracked with its option off")
-    assert_true(tint_only.settle() ~= nil, "the tint without the corals")
-end)
-
--- ------------------------------------------------------------------------------------------
--- Coral markers
--- ------------------------------------------------------------------------------------------
-
-test("a coral's kind follows the phase of its gas through a whole cycle", function()
-    local fog = new_fog({ section = 2, id = 3 })
-    local coral = new_coral({ section = 2, id = 3, position = { x = 7, y = -4, z = 1.5 } })
-    local harness = new_harness({ fogs = { fog }, corals = { coral } })
-
+    -- The zones alone; the player is never tested.
+    activate(fog)
+    harness.sampled = {}
     harness.scan(1)
-
-    local point = harness.point_of(coral)
-
-    assert_equal(CORAL_KIND, point.kind, "a dormant coral")
-    assert_equal("pox_gas", point.source, "the scan source")
-    assert_equal(7, point.position.x, "position x")
-    assert_equal(-4, point.position.y, "position y")
-    assert_equal(1.5, point.position.z, "position z")
-    assert_nil(point.meta, "a coral point needs no meta")
-
-    -- The server starts the low gas on the fog and on its corals.
-    fog.fog._low_gas_created = true
-    coral.coral._low_gas_created = true
     harness.scan(2)
-    assert_equal(CORAL_WARNING_KIND, harness.point_of(coral).kind, "a warning coral")
+    assert_equal(100, harness.calls.samples, "cells sampled with the indicator off")
 
-    -- The cloud turns on; both warnings end in the same step.
-    fog.fog._volume_enabled = true
-    fog.fog._low_gas_created = nil
-    coral.coral._low_gas_created = nil
+    for _, sample in ipairs(harness.sampled) do
+        assert_true(sample.x % 1 == 0.5 and sample.y % 1 == 0.5, "the player was tested with the indicator off")
+    end
+
+    assert_nil(harness.indicator(), "an indicator state with the indicator off")
+    assert_equal(1, harness.zones()[2].rect_count, "rectangles of the active zone with the indicator off")
+
+    -- The indicator alone; the zones are emptied, and a scan asks the player's place and no more.
+    settings.show_pox_gas_indicator = true
+    settings.show_pox_gas_floor = false
     harness.scan(3)
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, "an active coral")
+    assert_nil(harness.zones(), "zones with the floor option off")
+    assert_equal(ACTIVE, (harness.indicator()), "the indicator state with the floor option off")
+    assert_equal(101, harness.calls.samples, "samples of a scan with the floor option off")
 
-    -- A fading cloud is still on until the game switches it off.
-    fog.fog._fade_time = 3.2
+    -- The zones return from the footprint already known.
+    settings.show_pox_gas_floor = true
     harness.scan(4)
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, "a fading cloud's coral")
+    assert_equal(102, harness.calls.samples, "a known footprint was sampled again")
+    assert_equal(1, harness.zones()[2].rect_count, "rectangles of the active zone after the floor option returned")
 
-    fog.fog._fade_time = nil
-    fog.fog._volume_enabled = false
+    -- The indicator switched off while it shows is gone with the next scan, which tests no player.
+    settings.show_pox_gas_indicator = false
     harness.scan(5)
-    assert_equal(CORAL_KIND, harness.point_of(coral).kind, "a coral whose gas was switched off")
+    assert_nil(harness.indicator(), "the indicator state was kept after the indicator was switched off")
+    assert_equal(102, harness.calls.samples, "the player was tested after the indicator was switched off")
+    assert_equal(1, harness.zones()[2].rect_count, "rectangles of the active zone after the indicator was switched off")
 
-    local first_id, second_id
+    -- With the floor option off from the start no footprint is sampled until it is switched on.
+    local late_fog = new_fog()
+    local late = new_harness({ settings = { show_pox_gas_floor = false }, fogs = { late_fog },
+        player = player_at(3.3, 4.7, 0) })
 
-    for id in pairs(harness.tracked_points) do
-        first_id = id
-    end
+    warn(late_fog)
+    late.scan(1)
+    late.scan(2)
+    assert_equal(2, late.calls.samples, "a footprint was sampled with the floor option off")
+    assert_nil(late.zones(), "zones with the floor option off from the start")
+    assert_equal(IMMINENT, (late.indicator()), "the indicator state with the floor option off from the start")
 
-    harness.scan(6)
-
-    for id in pairs(harness.tracked_points) do
-        second_id = id
-    end
-
-    assert_equal(first_id, second_id, "the point id changed between scans")
-end)
-
-test("either warning is enough, and a join in progress reads what the game replays", function()
-    local fog = new_fog({})
-    local coral = new_coral({})
-    local harness = new_harness({ fogs = { fog }, corals = { coral } })
-
-    fog.fog._low_gas_created = true
-    harness.scan(1)
-    assert_equal(CORAL_WARNING_KIND, harness.point_of(coral).kind, "the fog's warning alone")
-
-    fog.fog._low_gas_created = nil
-    coral.coral._low_gas_created = true
-    harness.scan(2)
-    assert_equal(CORAL_WARNING_KIND, harness.point_of(coral).kind, "the coral's warning alone")
-
-    -- Joining during a warning, neither flag was ever set here; the coral stays plain.
-    coral.coral._low_gas_created = nil
-    harness.scan(3)
-    assert_equal(CORAL_KIND, harness.point_of(coral).kind, "a warning the join missed")
-
-    -- Joining during active gas, the game replays the fog's visibility and nothing else.
-    fog.fog._volume_enabled = true
-    harness.scan(4)
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, "active gas after a join")
-end)
-
-test("corals follow their own group, and one without a cloud stays plain", function()
-    local fog_a = new_fog({ section = 1, id = 1 })
-    local fog_a2 = new_fog({ section = 1, id = 1, position = { x = 20, y = 0, z = 0 } })
-    local fog_b = new_fog({ section = 1, id = 2, position = { x = 40, y = 0, z = 0 } })
-    local coral_a = new_coral({ section = 1, id = 1, position = { x = 1, y = 1, z = 0 } })
-    local coral_b = new_coral({ section = 1, id = 2, position = { x = 41, y = 1, z = 0 } })
-    local coral_alone = new_coral({ section = 9, id = 9, position = { x = 90, y = 1, z = 0 } })
-    local harness = new_harness({ fogs = { fog_a, fog_a2, fog_b }, corals = { coral_a, coral_b, coral_alone } })
-
-    -- The second fog of group 1/1 is the one that is on.
-    fog_a2.fog._volume_enabled = true
-    fog_b.fog._low_gas_created = true
-    harness.scan(1)
-
-    assert_equal(3, harness.point_count(), "every coral is tracked")
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral_a).kind, "a coral with one fog of its group on")
-    assert_equal(CORAL_WARNING_KIND, harness.point_of(coral_b).kind, "a coral of the warning group")
-    assert_equal(CORAL_KIND, harness.point_of(coral_alone).kind, "a coral without a cloud")
-
-    -- Its own warning still shows on a coral no cloud is linked to.
-    coral_alone.coral._low_gas_created = true
-    harness.scan(2)
-    assert_equal(CORAL_WARNING_KIND, harness.point_of(coral_alone).kind, "an unlinked coral's own warning")
-end)
-
-test("the mission is discovered once, and again when its units change", function()
-    local fog = new_fog({})
-    local coral = new_coral({})
-    local harness = new_harness({ fogs = { fog }, corals = { coral } })
-
-    harness.scan(1)
-
-    local discovered = harness.calls.get_components
-
-    assert_true(discovered > 0, "nothing was discovered")
-
-    for t = 2, 6 do
-        harness.scan(t)
-    end
-
-    assert_equal(discovered, harness.calls.get_components, "a later scan read the components again")
-
-    -- A coral that arrives later is picked up.
-    local late_coral = new_coral({ position = { x = 30, y = 30, z = 0 } })
-
-    harness.corals[#harness.corals + 1] = late_coral
-    harness.alive[late_coral] = true
-    harness.scan(7)
-
-    assert_equal(2, harness.point_count(), "a coral that arrived later is missing")
-    assert_true(harness.calls.get_components > discovered, "the new unit list was not read")
-end)
-
-test("destroyed components, dead units and missing data are left alone", function()
-    local fog = new_fog({})
-    local coral = new_coral({})
-    local dead_coral = new_coral({ position = { x = 50, y = 50, z = 0 } })
-    local harness = new_harness({ settings = { debug_mode = true }, fogs = { fog }, corals = { coral, dead_coral } })
-
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, "before anything is destroyed")
-
-    -- The game swaps a deleted component's metatable for one that raises on every read.
-    local destroyed = { __index = function(_, key)
-        error("Tried accessing " .. tostring(key) .. " on destroyed component")
-    end }
-
-    setmetatable(fog.fog, destroyed)
-    setmetatable(coral.coral, destroyed)
-    fog.fog._volume_enabled = nil
-    harness.alive[dead_coral] = nil
-    harness.scan(2)
-
-    assert_equal(0, harness.lines_with("failed"), "reading a destroyed component failed")
-    assert_equal(CORAL_KIND, harness.point_of(coral).kind, "a coral of a destroyed fog")
-    assert_nil(harness.point_of(dead_coral), "a coral whose unit is gone was tracked")
-
-    -- A fog unit that is gone counts as off and makes the next scan discover again.
-    setmetatable(fog.fog, Component)
-    fog.fog._volume_enabled = true
-    harness.alive[fog] = nil
-
-    local discovered = harness.calls.get_components
-
-    harness.scan(3)
-    assert_equal(CORAL_KIND, harness.point_of(coral).kind, "a coral of a fog whose unit is gone")
-    harness.scan(4)
-    assert_true(harness.calls.get_components > discovered, "a gone unit did not trigger a new discovery")
-
-    -- Components without ids are discovered without a group.
-    local nameless_fog = new_fog({ position = { x = 70, y = 0, z = 0 } })
-    local nameless_coral = new_coral({ position = { x = 71, y = 0, z = 0 } })
-
-    nameless_fog.fog.data = {}
-    nameless_coral.coral.data = {}
-
-    local nameless = new_harness({ settings = { debug_mode = true }, fogs = { nameless_fog },
-        corals = { nameless_coral } })
-
-    nameless_fog.fog._volume_enabled = true
-    nameless.scan(1)
-    assert_equal(CORAL_KIND, nameless.point_of(nameless_coral).kind, "a coral without ids")
-    assert_equal(0, nameless.lines_with("failed"), "components without ids failed the scan")
-end)
-
-test("a failing scan drops what it held, rests and tries again", function()
-    local fog = new_fog({})
-    local coral = new_coral({})
-    local harness = new_harness({ settings = { debug_mode = true }, fogs = { fog }, corals = { coral },
-        triangles = grid_floor(0, 0, 4, 4, 1, 0) })
-
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-    assert_true(harness.settle() ~= nil, "the floor is covered before the failure")
-
-    harness.fail_get_units = true
-    harness.scan(2)
-    assert_equal(0, harness.point_count(), "a coral was tracked by a failing scan")
-    assert_nil(harness.cover(), "the cover outlived the failure")
-    assert_equal(1, harness.lines_with("[Radar] pox gas scan failed"), "the failure was not logged")
-
-    local asked = harness.calls.get_units
-
-    harness.scan(4)
-    harness.scan(6.9)
-    assert_equal(asked, harness.calls.get_units, "the scan did not rest after failing")
-
-    harness.scan(7.1)
-    assert_true(harness.calls.get_units > asked, "the scan never tried again")
-    assert_equal(1, harness.lines_with("[Radar] pox gas scan failed"), "the same failure was logged twice")
-
-    harness.fail_get_units = false
-    harness.scan(12.2)
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, "the scan did not recover")
-    assert_true(harness.settle() ~= nil, "the cover did not come back")
+    late.settings.show_pox_gas_floor = true
+    late.scan(3)
+    assert_equal(1, late.zones()[1].rect_count, "the warning zone once the floor option is on")
 end)
 
 -- ------------------------------------------------------------------------------------------
--- The floor cover
+-- Discovery
 -- ------------------------------------------------------------------------------------------
 
-local GAS_RECT = { x0 = 4.3, y0 = 5.2, x1 = 14.6, y1 = 13.7 }
+test("the clouds are discovered once and again when the fog units change, keeping what is known", function()
+    local first = new_fog({ volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local second = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    local harness = new_harness({ fogs = { first }, player = player_at(5, 5, 0) })
 
-local function gas_volume(rect, bottom, top)
-    return { x0 = rect.x0, y0 = rect.y0, x1 = rect.x1, y1 = rect.y1, bottom = bottom or -1, top = top or 3 }
-end
+    warn(first)
+    harness.scan(10)
+    harness.scan(10.25)
+    assert_equal(2, harness.calls.get_units, "the fog units are asked for on every scan")
+    assert_equal(1, harness.calls.volume_points, "a volume was read again without a change")
+    assert_equal(102, first.samples, "samples of the footprint and of two player tests")
 
-test("the floor in active gas is covered: whole triangles inside, cut ones along the boundary", function()
-    local fog = new_fog({ volume = gas_volume(GAS_RECT) })
-    local harness = new_harness({ fogs = { fog }, triangles = grid_floor(0, 0, 20, 20, 1, 0) })
-    local geometry = harness.geometry
+    -- A second fog unit; the first cloud keeps its footprint and the time its warning was first seen.
+    harness.fogs[2] = second
+    harness.alive[second] = true
+    activate(second)
+    harness.scan(12)
+    assert_equal(2, harness.calls.volume_points, "volumes read after a unit was added")
+    assert_equal(103, first.samples, "the first cloud's footprint was sampled again")
+    assert_equal(100, second.samples, "cells of the new cloud")
 
-    fog.fog._volume_enabled = true
+    local state, remaining = harness.indicator()
+    local zones = harness.zones()
+
+    assert_equal(IMMINENT, state, "the indicator state after the rediscovery")
+    assert_near(10 + WARNING_DURATION - 12, remaining, 1e-9, "the warning's first sight after the rediscovery")
+    assert_equal("0,0,10,10@0", rect_texts(zones[1]), "the warning zone after the rediscovery")
+    assert_equal("20,0,30,10@0", rect_texts(zones[2]), "the active zone after the rediscovery")
+
+    -- Another component system with the same units reads no volume again either.
+    local system = harness.component_system
+
+    harness.component_system = {
+        get_units_from_component_name = system.get_units_from_component_name,
+        get_components = system.get_components,
+    }
+    harness.scan(12.25)
+    assert_equal(2, harness.calls.volume_points, "a known cloud's volume was read again")
+    assert_equal("0,0,10,10@0", rect_texts(harness.zones()[1]), "the warning zone with another component system")
+
+    -- Another component system with as many units, but other ones, is read anew.
+    local third = new_fog({ id = 3, volume = box_volume(40, 0, 50, 10, 0, 2) })
+    local fourth = new_fog({ id = 4, volume = box_volume(60, 0, 70, 10, 0, 2) })
+    local other_fogs = { third, fourth }
+
+    harness.alive[third] = true
+    harness.alive[fourth] = true
+    activate(third)
+    harness.component_system = {
+        get_units_from_component_name = function()
+            return other_fogs
+        end,
+        get_components = system.get_components,
+    }
+    harness.settle(13)
+    assert_equal(4, harness.calls.volume_points, "volumes read of another system's units")
+    assert_equal(0, harness.zones()[1].rect_count, "the warning zone kept a cloud of the system before")
+    assert_equal("40,0,50,10@0", rect_texts(harness.zones()[2]), "the active zone of another system's units")
+end)
+
+test("a unit with several fog components is read through its last", function()
+    local fog = new_fog()
+    local last = new_component("ToxicGasFog", { section = 3, id = 9 })
+    local harness = new_harness({ fogs = { fog } })
+
+    table.insert(fog.components, 2, last)
+    activate(fog)
+    harness.settle(1)
+    assert_nil(harness.zones(), "the flag of a fog component that is not the last was read")
+
+    last._low_gas_created = true
+    harness.scan(2)
+    assert_equal(1, harness.zones()[1].rect_count, "the warning zone of the last fog component")
+
+    -- A unit that gets another fog component is read through that one from the next discovery on.
+    local newest = new_component("ToxicGasFog", { section = 3, id = 10 })
+    local other = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+
+    fog.components[#fog.components + 1] = newest
+    harness.fogs[2] = other
+    harness.alive[other] = true
+    harness.settle(3)
+    assert_nil(harness.zones(), "the flag of a fog component that is no longer the last was read")
+
+    newest._volume_enabled = true
+    harness.settle(4)
+    assert_equal(1, harness.zones()[2].rect_count, "the active zone of the newest fog component")
+end)
+
+test("a fog that cannot hurt or cannot be read is left out of both parts", function()
+    local function with(change)
+        local volume = box_volume(0, 0, 10, 10, -1, 3)
+
+        change(volume)
+
+        return volume
+    end
+
+    local cases = {
+        { name = "no BuffVolume", options = { buff_volume = false }, corners = 0 },
+        { name = "an inverted BuffVolume", options = { buff_volume = "inverse" }, corners = 0 },
+        { name = "no volume", options = { volume = false }, corners = 0 },
+        { name = "two corners", options = { volume = with(function(volume)
+            volume.points = { volume.points[1], volume.points[3] }
+        end) } },
+        { name = "no height", options = { volume = with(function(volume)
+            volume.height = 0
+        end) } },
+        { name = "a negative height", options = { volume = with(function(volume)
+            volume.height = -2
+        end) } },
+        { name = "an endless height", options = { volume = with(function(volume)
+            volume.height = math.huge
+        end) } },
+        { name = "a height that is no number", options = { volume = with(function(volume)
+            volume.height = "tall"
+        end) } },
+        { name = "a height given as text", options = { volume = with(function(volume)
+            volume.height = "4"
+        end) } },
+        { name = "256 m wide", options = { volume = box_volume(0, 0, 256, 10, -1, 3) } },
+        { name = "256 m deep", options = { volume = box_volume(0, 0, 10, 256, -1, 3) } },
+        { name = "beyond 4000 m in x", options = { volume = box_volume(3995, 0, 4000.5, 10, -1, 3) }, x = 3998 },
+        { name = "beyond -4000 m in x", options = { volume = box_volume(-4000.5, 0, -3995, 10, -1, 3) }, x = -3998 },
+        { name = "beyond 4000 m in y", options = { volume = box_volume(0, 3995, 10, 4000.5, -1, 3) }, y = 3998 },
+        { name = "beyond -4000 m in y", options = { volume = box_volume(0, -4000.5, 10, -3995, -1, 3) }, y = -3998 },
+        { name = "above 4000 m", options = { volume = box_volume(0, 0, 10, 10, 4001, 4005) }, z = 4003 },
+        { name = "below -4000 m", options = { volume = box_volume(0, 0, 10, 10, -4001, -3990) }, z = -3995 },
+    }
+
+    -- Each is refused by a check, a volume the unit lacks before its corners are asked for, and
+    -- never by an error of the engine.
+    for _, case in ipairs(cases) do
+        local fog = new_fog(case.options)
+        local harness = new_harness({ settings = { debug_mode = true }, fogs = { fog },
+            player = player_at(case.x or 5, case.y or 5, case.z or 0) })
+
+        activate(fog)
+        harness.scan(1)
+        harness.scan(2)
+        assert_nil(harness.zones(), case.name .. ": zones")
+        assert_equal(SAFE, (harness.indicator()), case.name .. ": the indicator state")
+        assert_equal(0, fog.samples, case.name .. ": samples")
+        assert_equal(case.corners or 1, harness.calls.volume_points, case.name .. ": times the corners were asked for")
+        assert_equal(0, #harness.lines_with(" failed | "), case.name .. ": failures written")
+    end
+
+    -- A game without one of the volume functions reads no cloud.
+    local fog = new_fog()
+    local harness = new_harness({ fogs = { fog }, player = player_at(5, 5, 0) })
+
+    harness.env.Unit.volume_height = nil
+    activate(fog)
     harness.scan(1)
+    assert_nil(harness.zones(), "zones without a volume function")
+    assert_equal(SAFE, (harness.indicator()), "the indicator state without a volume function")
 
-    local cover, revision = harness.settle()
+    -- Of several `BuffVolume` components the last one counts, as in the game.
+    for _, case in ipairs({ { first = true, last = false, readable = true }, { first = false, last = true } }) do
+        local twice = new_fog({ buff_volume = false })
 
-    assert_true(type(cover) == "table" and type(revision) == "number", "no cover for an active cloud")
+        twice.components[2] = new_component("BuffVolume", { inverse = case.first })
+        twice.components[3] = new_component("BuffVolume", { inverse = case.last })
 
-    local whole, cut, corner_error = 0, 0, 0
+        local both = new_harness({ fogs = { twice }, player = player_at(5, 5, 0) })
 
-    for i = 1, geometry.count do
-        local exact = area_in_rect(geometry.ax[i], geometry.ay[i], geometry.bx[i], geometry.by[i], geometry.cx[i],
-            geometry.cy[i], GAS_RECT)
-        local entry = cover[i]
-        local area = covered_area(geometry, i, entry)
+        activate(twice)
+        both.settle(1)
+        assert_equal(case.readable and ACTIVE or SAFE, (both.indicator()), "the state by the last BuffVolume")
+    end
+end)
 
-        if exact == 0 then
-            assert_nil(entry, "a triangle outside the gas is covered")
-        elseif math.abs(exact - 0.5) < 1e-9 then
-            assert_equal(true, entry, "a triangle inside the gas is not covered whole")
-            whole = whole + 1
-        else
-            cut = cut + 1
+test("an engine failure costs that cloud alone", function()
+    -- A volume whose corners cannot be read.
+    local broken = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local sound = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    local harness = new_harness({ settings = { debug_mode = true }, fogs = { broken, sound } })
 
-            -- A triangle holding one of the volume's corners is cut along one chord, so only
-            -- those four may be off by more than the bisection leaves.
-            if math.abs(area - exact) > 0.03 then
-                corner_error = corner_error + 1
-                assert_true(math.abs(area - exact) < 0.3, "a cut triangle is far off the boundary")
+    broken.volume.refuses_points = true
+    activate(broken)
+    activate(sound)
+    harness.settle(1)
+    assert_covers(fog_cells(sound), harness.zones()[2], "the zone without the cloud whose corners cannot be read")
+    assert_equal(0, broken.samples, "samples of a cloud whose corners cannot be read")
+    assert_equal(1, #harness.lines_with("[Radar] pox gas volume failed | "), "lines for the unreadable corners")
+    assert_true(harness.lines_with("pox gas volume failed")[1]:find("volume points refused", 1, true) ~= nil,
+        "the failure's text")
+
+    -- A volume the engine refuses to test while its footprint is sampled.
+    broken = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2) })
+    sound = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    harness = new_harness({ settings = { debug_mode = true }, fogs = { broken, sound } })
+    broken.volume.refuses = true
+    activate(broken)
+    activate(sound)
+    harness.settle(1)
+    harness.scan(2)
+    assert_equal(1, broken.samples, "a cloud whose test failed was asked again")
+    assert_covers(fog_cells(sound), harness.zones()[2], "the zone without the cloud whose test failed")
+    assert_equal(1, #harness.lines_with("[Radar] pox gas footprint failed | "), "lines for the failed footprint")
+
+    -- A volume the engine refuses to test for the player; the cloud leaves its zone on the next scan.
+    broken = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2) })
+    harness = new_harness({ settings = { debug_mode = true }, fogs = { broken }, player = player_at(5, 5, 0) })
+    activate(broken)
+    harness.scan(1)
+    assert_equal(ACTIVE, (harness.indicator()), "the state before the failure")
+    assert_equal(1, harness.zones()[2].rect_count, "the zone before the failure")
+
+    broken.volume.refuses = true
+    harness.scan(2)
+    assert_equal(SAFE, (harness.indicator()), "the state after the player's test failed")
+    harness.scan(3)
+    harness.scan(4)
+    assert_nil(harness.zones(), "the zone of a cloud whose test failed")
+    assert_equal(102, broken.samples, "a cloud whose test failed was asked again for the player")
+    assert_equal(1, #harness.lines_with("[Radar] pox gas exposure failed | "), "lines for the failed player test")
+end)
+
+test("a fog unit that dies leaves its zone and the cloud list", function()
+    local dying = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local staying = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    local harness = new_harness({ settings = { debug_mode = true }, fogs = { dying, staying } })
+
+    activate(dying)
+    activate(staying)
+    harness.settle(1)
+    assert_covers(fog_cells(staying, fog_cells(dying)), harness.zones()[2], "the zone of both clouds")
+    assert_equal(1, #harness.lines_with("[Radar] pox gas discovery | "), "discoveries before the unit died")
+
+    harness.alive[dying] = nil
+    harness.scan(2)
+    assert_covers(fog_cells(staying), harness.zones()[2], "the zone without the dead unit's cloud")
+
+    harness.scan(3)
+
+    local discoveries = harness.lines_with("[Radar] pox gas discovery | ")
+
+    assert_equal(2, #discoveries, "discoveries after the unit died")
+    assert_equal("[Radar] pox gas discovery | fog_units=2 clouds=1 readable=1", discoveries[2],
+        "the discovery without the dead unit")
+
+    harness.scan(4)
+    harness.scan(5)
+    assert_equal(2, #harness.lines_with("[Radar] pox gas discovery | "), "the discovery ran again without a change")
+    assert_covers(fog_cells(staying), harness.zones()[2], "the zone after the rediscovery")
+
+    -- A unit found dead is asked nothing more, in the scan that finds it dead either; neither
+    -- for the rest of its footprint nor for the player who stands in it.
+    local large = new_fog({ volume = box_volume(0, 0, 40, 40, 0, 2) })
+
+    harness = new_harness({ fogs = { large }, player = player_at(5.2, 5.2, 0) })
+    activate(large)
+    harness.scan(1)
+    assert_equal(1041, large.samples, "cells of half a footprint and the player's test")
+    assert_equal(ACTIVE, (harness.indicator()), "the state inside the cloud before its unit died")
+
+    harness.alive[large] = nil
+    harness.scan(2)
+    assert_equal(SAFE, (harness.indicator()), "the state in the scan that finds the unit dead")
+    harness.scan(3)
+    assert_equal(1041, large.samples, "a dead unit's volume was asked")
+    assert_equal(SAFE, (harness.indicator()), "the state inside a dead unit's volume")
+    assert_nil(harness.zones(), "a zone of a dead unit")
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- Footprints
+-- ------------------------------------------------------------------------------------------
+
+test("a footprint holds the cells whose centre lies in the volume, asked at the middle of its height", function()
+    local fog = new_fog({ volume = box_volume(0.4, 0.6, 5.3, 3.4, 1, 3) })
+    local harness = new_harness({ fogs = { fog } })
+
+    activate(fog)
+    harness.sampled = {}
+    harness.settle(1)
+    assert_equal(10, #harness.sampled, "cells asked")
+
+    for _, sample in ipairs(harness.sampled) do
+        assert_true(sample.x % 1 == 0.5 and sample.y % 1 == 0.5, "a cell was not asked at its centre")
+        assert_equal(2, sample.z, "the height a cell was asked at")
+    end
+
+    assert_equal("0,1,5,3@1", rect_texts(harness.zones()[2]), "the rectangle of a small box")
+
+    -- Left of and below the world's origin.
+    local negative = new_fog({ volume = box_volume(-3.6, -2.4, -0.7, -0.2, 0, 2) })
+
+    harness = new_harness({ fogs = { negative } })
+    activate(negative)
+    harness.settle(1)
+    assert_equal("-4,-2,-1,0@0", rect_texts(harness.zones()[2]), "the rectangle of a box at negative coordinates")
+
+    -- A centre on the volume's very edge is asked like any other, and the engine's answer counts.
+    local edge = new_fog({ volume = box_volume(0.5, 0.5, 2.5, 1.5, 0, 2) })
+
+    harness = new_harness({ fogs = { edge } })
+    activate(edge)
+    harness.settle(1)
+    assert_equal(6, edge.samples, "cells asked for a box that ends on cell centres")
+    assert_equal("0,0,3,2@0", rect_texts(harness.zones()[2]), "the rectangle of a box that ends on cell centres")
+
+    -- A box that starts past a cell's centre leaves that cell unasked, on either axis.
+    local inset = new_fog({ volume = box_volume(0.6, 1.7, 5.6, 3.6, 0, 2) })
+
+    harness = new_harness({ fogs = { inset } })
+    activate(inset)
+    harness.settle(1)
+    assert_equal(10, inset.samples, "cells asked for a box that starts past cell centres")
+    assert_equal("1,2,6,4@0", rect_texts(harness.zones()[2]), "the rectangle of a box that starts past cell centres")
+end)
+
+test("a volume that is no box gives the cells the engine counts inside", function()
+    local triangle = new_fog({ volume = box_volume(0, 0, 6, 6, 0, 2, function(x, y)
+        return x + y <= 6
+    end) })
+    local harness = new_harness({ fogs = { triangle } })
+
+    activate(triangle)
+    harness.settle(1)
+
+    local zone = harness.zones()[2]
+
+    assert_covers(fog_cells(triangle), zone, "a triangle")
+    assert_equal(21, select(2, zone_cells(zone)), "cells of the triangle")
+    assert_equal(6, zone.rect_count, "rectangles of the triangle, one per row")
+    assert_equal(36, triangle.samples, "cells asked for the triangle")
+
+    -- A ring; the rows through its hole hold two runs each.
+    local ring = new_fog({ volume = box_volume(0, 0, 6, 6, 0, 2, function(x, y)
+        return not (x >= 2 and x <= 4 and y >= 2 and y <= 4)
+    end) })
+
+    harness = new_harness({ fogs = { ring } })
+    activate(ring)
+    harness.settle(1)
+    assert_covers(fog_cells(ring), harness.zones()[2], "a ring")
+    assert_equal("0,0,6,2@0 0,2,2,4@0 0,4,6,6@0 4,2,6,4@0", rect_texts(harness.zones()[2]), "rectangles of the ring")
+end)
+
+test("a footprint is sampled a budget of cells per scan, without asking a cell twice", function()
+    -- A cloud whose gas is off; 40 by 40 cells at 256 a scan, the row that reaches the budget finished.
+    local idle = new_fog({ volume = box_volume(0, 0, 40, 40, 0, 2) })
+    local harness = new_harness({ fogs = { idle } })
+    local before = 0
+
+    for scan, expected in ipairs({ 280, 560, 840, 1120, 1400, 1600, 1600, 1600 }) do
+        harness.scan(scan)
+        assert_equal(expected, idle.samples, "cells asked after scan " .. scan)
+        assert_true(idle.samples - before < IDLE_SAMPLE_BUDGET + 40, "scan " .. scan .. " went past its budget")
+        before = idle.samples
+    end
+
+    assert_nil(harness.zones(), "a zone of a cloud whose gas is off")
+
+    -- The same cloud while it warns takes the larger budget, and its zone appears once it is whole.
+    local needed = new_fog({ volume = box_volume(0, 0, 40, 40, 0, 2) })
+
+    harness = new_harness({ fogs = { needed } })
+    warn(needed)
+    harness.scan(1)
+    assert_equal(1040, needed.samples, "cells asked in the first scan of a warning cloud")
+    assert_true(needed.samples < NEEDED_SAMPLE_BUDGET + 40, "the first scan went past the larger budget")
+    assert_nil(harness.zones(), "a zone from half a footprint")
+    harness.scan(2)
+    assert_equal(1600, needed.samples, "cells asked in two scans of a warning cloud")
+    assert_equal("0,0,40,40@0", rect_texts(harness.zones()[1]), "the warning zone of the finished footprint")
+    harness.scan(3)
+    harness.scan(4)
+    assert_equal(1600, needed.samples, "a finished footprint was sampled again")
+
+    -- So does a cloud that already hurts, as after a join in progress; its zone appears with the
+    -- scan that finishes its footprint.
+    local harmful = new_fog({ volume = box_volume(0, 0, 40, 40, 0, 2) })
+
+    harness = new_harness({ fogs = { harmful } })
+    activate(harmful)
+    harness.scan(1)
+    assert_equal(1040, harmful.samples, "cells asked in the first scan of a cloud that hurts")
+    assert_nil(harness.zones(), "a zone from half a footprint of a cloud that hurts")
+    harness.scan(2)
+    assert_equal("0,0,40,40@0", rect_texts(harness.zones()[2]), "the active zone of the finished footprint")
+end)
+
+test("the active clouds are sampled first, the warning ones next and the rest last", function()
+    local idle = new_fog({ id = 1, volume = box_volume(0, 0, 30, 30, 0, 2) })
+    local warning = new_fog({ id = 2, volume = box_volume(40, 0, 70, 30, 0, 2) })
+    local active = new_fog({ id = 3, volume = box_volume(80, 0, 110, 30, 0, 2) })
+    local harness = new_harness({ fogs = { idle, warning, active } })
+
+    warn(warning)
+    activate(active)
+
+    harness.scan(1)
+    assert_equal(900, active.samples, "cells of the active cloud after the first scan")
+    assert_equal(150, warning.samples, "cells of the warning cloud after the first scan")
+    assert_equal(0, idle.samples, "cells of the idle cloud after the first scan")
+    assert_equal(1, harness.zones()[2].rect_count, "the active zone after the first scan")
+    assert_equal(0, harness.zones()[1].rect_count, "the warning zone after the first scan")
+
+    harness.scan(2)
+    assert_equal(900, warning.samples, "cells of the warning cloud after the second scan")
+    assert_equal(0, idle.samples, "cells of the idle cloud after the second scan")
+    assert_equal(1, harness.zones()[1].rect_count, "the warning zone after the second scan")
+
+    for scan, expected in ipairs({ 270, 540, 810, 900, 900 }) do
+        harness.scan(2 + scan)
+        assert_equal(expected, idle.samples, "cells of the idle cloud after scan " .. 2 + scan)
+    end
+
+    assert_equal(2700, harness.calls.samples, "cells asked for three footprints")
+end)
+
+test("a zone is known before its gas starts", function()
+    local fog = new_fog({ volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local harness = new_harness({ fogs = { fog } })
+
+    harness.scan(1)
+    assert_equal(100, fog.samples, "cells asked while the gas is off")
+    assert_nil(harness.zones(), "a zone while the gas is off")
+
+    warn(fog)
+    harness.scan(2)
+    assert_equal(100, fog.samples, "cells asked again when the warning started")
+    assert_equal("0,0,10,10@0", rect_texts(harness.zones()[1]), "the warning zone in the scan the warning is seen")
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- Zones
+-- ------------------------------------------------------------------------------------------
+
+test("a cloud that warns makes the faint zone, and one that hurts the full zone", function()
+    local fog = new_fog({ volume = box_volume(2, 3, 8, 7, 0, 2) })
+    local harness = new_harness({ fogs = { fog } })
+
+    harness.settle(1)
+    assert_nil(harness.zones(), "a zone of a cloud whose gas is off")
+
+    warn(fog)
+    harness.scan(2)
+
+    local zones, count = harness.zones()
+
+    assert_equal(2, count, "zones")
+    assert_equal(POX_GAS_FAMILY, zones[1].family, "the warning zone's family")
+    assert_equal(true, zones[1].faint, "the warning zone is faint")
+    assert_equal(POX_GAS_FAMILY, zones[2].family, "the active zone's family")
+    assert_equal(false, zones[2].faint, "the active zone is not faint")
+    assert_equal("2,3,8,7@0", rect_texts(zones[1]), "the warning zone")
+    assert_equal(0, zones[2].rect_count, "rectangles of the active zone while the gas warns")
+    assert_equal("2 8 3 7 0 0", table.concat({ zones[1].min_x, zones[1].max_x, zones[1].min_y, zones[1].max_y,
+        zones[1].min_z, zones[1].max_z }, " "), "the warning zone's bounds")
+
+    -- The gas turns harmful; the game leaves the low gas flag as it is.
+    activate(fog)
+    harness.scan(10.5)
+    assert_true(harness.zones() == zones, "the zone list is another table")
+    assert_equal(0, zones[1].rect_count, "rectangles of the warning zone while the gas hurts")
+    assert_equal("2,3,8,7@0", rect_texts(zones[2]), "the active zone")
+    assert_equal("2 8 3 7 0 0", table.concat({ zones[2].min_x, zones[2].max_x, zones[2].min_y, zones[2].max_y,
+        zones[2].min_z, zones[2].max_z }, " "), "the active zone's bounds")
+
+    -- The fog fades while it still hurts.
+    fog.fog._fade_time = 2
+    harness.scan(40)
+    assert_equal("2,3,8,7@0", rect_texts(zones[2]), "the active zone while the fog fades")
+
+    switch_off(fog)
+    harness.scan(42)
+    assert_nil(harness.zones(), "a zone after the game switched the gas off")
+end)
+
+test("equal runs of neighbouring rows are one rectangle", function()
+    local corner = new_fog({ volume = box_volume(0, 0, 6, 6, 0, 2, function(x, y)
+        return x <= 3 or y <= 2
+    end) })
+    local harness = new_harness({ fogs = { corner } })
+
+    activate(corner)
+    harness.settle(1)
+    assert_equal("0,0,6,2@0 0,2,3,6@0", rect_texts(harness.zones()[2]), "an L-shaped footprint")
+
+    -- Equal runs with an empty row between them stay two rectangles.
+    local split = new_fog({ volume = box_volume(0, 0, 6, 6, 0, 2, function(_, y)
+        return y <= 2 or y >= 3
+    end) })
+
+    harness = new_harness({ fogs = { split } })
+    activate(split)
+    harness.settle(1)
+    assert_equal("0,0,6,2@0 0,3,6,6@0", rect_texts(harness.zones()[2]), "a footprint with an empty row")
+
+    -- The widest volume the module reads; its row is one run of 256 cells.
+    local wide = new_fog({ volume = box_volume(0, 0, 255.5, 1.2, 0, 2) })
+
+    harness = new_harness({ fogs = { wide } })
+    activate(wide)
+    harness.settle(1)
+    assert_equal("0,0,256,1@0", rect_texts(harness.zones()[2]), "a footprint 256 cells wide")
+end)
+
+test("the union of overlapping clouds covers every cell once", function()
+    local left = new_fog({ id = 1, volume = box_volume(0, 0, 6, 4, 0, 2) })
+    local right = new_fog({ id = 2, volume = box_volume(4, 2, 10, 8, 0, 2) })
+    local harness = new_harness({ fogs = { left, right } })
+
+    activate(left)
+    activate(right)
+    harness.settle(1)
+    assert_covers(fog_cells(right, fog_cells(left)), harness.zones()[2], "two overlapping boxes")
+    assert_equal("0,0,6,2@0 0,2,10,4@0 4,4,10,8@0", rect_texts(harness.zones()[2]), "rectangles of two overlapping boxes")
+
+    -- Many clouds of every shape, phase and height against a plain count of cells.
+    local seed = 20261203
+
+    local function random(n)
+        seed = seed * 16807 % 2147483647
+
+        return seed % n
+    end
+
+    local levels = { 0, 0, 0.4, 3, 3.3, 9 }
+
+    for round = 1, 6 do
+        local fogs = {}
+        local phases = {}
+
+        for i = 1, 12 do
+            local x0, y0 = random(24), random(24)
+            local w, h = 1 + random(9), 1 + random(9)
+            local bottom = levels[random(#levels) + 1]
+            local inside = nil
+
+            if random(3) == 0 then
+                inside = function(x, y)
+                    return x - x0 + y - y0 <= (w + h) * 0.5
+                end
+            end
+
+            fogs[i] = new_fog({ id = i, volume = box_volume(x0 + 0.2, y0 + 0.2, x0 + w + 0.1, y0 + h + 0.1, bottom,
+                bottom + 2, inside) })
+            phases[i] = random(3)
+
+            if phases[i] == 0 then
+                warn(fogs[i])
+            elseif phases[i] == 1 then
+                activate(fogs[i])
+            end
+        end
+
+        harness = new_harness({ fogs = fogs })
+        harness.settle(1)
+
+        local zones = harness.zones()
+
+        for phase = 0, 1 do
+            local label = "round " .. round .. (phase == 0 and " warning" or " active")
+            local expected = {}
+
+            for i = 1, #fogs do
+                if phases[i] == phase then
+                    fog_cells(fogs[i], expected)
+                end
+            end
+
+            assert_true(zones ~= nil or next(expected) == nil, label .. ": no zones for clouds in a phase")
+
+            if zones ~= nil then
+                local zone = zones[phase + 1]
+                local _, _, heights = zone_cells(zone)
+
+                assert_covers(expected, zone, label)
+
+                -- Each cell lies at the height of a cloud that holds it; a run takes its first
+                -- cloud's height and a rectangle its first run's, half a metre apart at most each.
+                for key, z in pairs(heights) do
+                    local found = false
+
+                    for i = 1, #fogs do
+                        if phases[i] == phase and fog_cells(fogs[i])[key]
+                            and math.abs(fogs[i].volume.bottom - z) <= 1 + 1e-9 then
+                            found = true
+
+                            break
+                        end
+                    end
+
+                    assert_true(found, label .. ": cell " .. key .. " lies at the height of no cloud that holds it")
+                end
             end
         end
     end
-
-    assert_true(whole > 50 and cut > 20, "the floor did not cross the boundary")
-    assert_true(corner_error <= 8, corner_error .. " cut triangles are off the boundary")
-    assert_near((GAS_RECT.x1 - GAS_RECT.x0) * (GAS_RECT.y1 - GAS_RECT.y0), total_covered_area(geometry, cover), 1,
-        "the covered area")
-
-    -- The candidates come from the volume's own bounds.
-    assert_near((GAS_RECT.x0 + GAS_RECT.x1) / 2, harness.bucket_query.x, 1e-9, "the bucket query's x")
-    assert_near((GAS_RECT.y0 + GAS_RECT.y1) / 2, harness.bucket_query.y, 1e-9, "the bucket query's y")
-    assert_true(harness.bucket_query.range >= 6.6, "the bucket query does not reach the volume's corners")
 end)
 
-test("a point is sampled a tenth of a metre above the floor, as the game tests a unit", function()
-    -- The volume's bottom lies just above the floor, within the sample height.
-    local fog = new_fog({ volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }, 0.05, 3) })
-    local harness = new_harness({ fogs = { fog }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
+test("levels more than half a metre apart stay apart, and a cell belongs to the run that starts first", function()
+    local function active_zone(...)
+        local fogs = { ... }
+        local harness = new_harness({ fogs = fogs })
 
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-    assert_near(16, total_covered_area(harness.geometry, harness.settle()), 1e-6, "floor 0.05 m under the volume")
-
-    local too_low = new_fog({ volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }, 0.2, 3) })
-    local lower = new_harness({ fogs = { too_low }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
-
-    too_low.fog._volume_enabled = true
-    lower.scan(1)
-    assert_nil(lower.settle(), "floor 0.2 m under the volume")
-end)
-
-test("a warning covers nothing but builds ahead, so the tint is there when the gas starts", function()
-    local fog = new_fog({ volume = gas_volume(GAS_RECT) })
-    local harness = new_harness({ fogs = { fog }, triangles = grid_floor(0, 0, 20, 20, 1, 0) })
-
-    harness.scan(1)
-    assert_nil(harness.cover(), "a dormant cloud")
-    assert_equal(0, harness.calls.samples, "a dormant cloud was sampled")
-
-    fog.fog._low_gas_created = true
-    harness.scan(2)
-    assert_nil(harness.settle(), "a warning cloud tints the floor")
-
-    local built = harness.calls.samples
-
-    assert_true(built > 0, "the warning did not build the footprint")
-
-    fog.fog._low_gas_created = nil
-    fog.fog._volume_enabled = true
-    harness.scan(3)
-
-    local cover = harness.cover()
-
-    assert_true(cover ~= nil, "the tint was not ready when the gas started")
-    assert_equal(built, harness.calls.samples, "the footprint was sampled again on activation")
-
-    -- Through the fade the floor stays covered, and it clears when the game switches the gas off.
-    fog.fog._fade_time = 4
-    harness.scan(4)
-    assert_true(harness.cover() == cover, "the cover changed during the fade")
-
-    fog.fog._fade_time = nil
-    fog.fog._volume_enabled = false
-    harness.scan(5)
-    assert_nil(harness.cover(), "the tint outlived the gas")
-
-    -- The next round of the same cloud reuses its footprint.
-    fog.fog._volume_enabled = true
-    harness.scan(6)
-    assert_true(harness.cover() ~= nil, "the second round is not covered")
-    assert_equal(built, harness.calls.samples, "the second round sampled the volume again")
-end)
-
-test("the build keeps to its budget per draw and picks up where it stopped", function()
-    local fog = new_fog({ volume = gas_volume(GAS_RECT) })
-    local harness = new_harness({ fogs = { fog }, triangles = grid_floor(0, 0, 20, 20, 1, 0) })
-
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-
-    local draws = 0
-    local cover = nil
-
-    repeat
-        local before = harness.calls.samples
-
-        cover = harness.cover()
-        draws = draws + 1
-
-        local used = harness.calls.samples - before
-
-        assert_true(used <= SAMPLE_BUDGET + SAMPLE_BUDGET_SLACK, "one draw took " .. used .. " samples")
-
-        if cover == nil then
-            assert_true(used >= SAMPLE_BUDGET, "a draw stopped early with work left")
-        end
-    until cover ~= nil or draws > 400
-
-    assert_true(draws >= 4, "the whole footprint was built in " .. draws .. " draws")
-    assert_near(87.55, total_covered_area(harness.geometry, cover), 1, "the area after a budgeted build")
-    assert_equal(1, harness.calls.volume_points, "the volume's bounds were read more than once")
-
-    -- With the footprint done, a draw costs nothing.
-    local samples = harness.calls.samples
-
-    for _ = 1, 10 do
-        harness.cover()
-    end
-
-    assert_equal(samples, harness.calls.samples, "a finished footprint was sampled again")
-end)
-
-test("stacked floors and slopes are decided at their own height", function()
-    local triangles = grid_floor(0, 0, 8, 8, 1, 0)
-
-    grid_floor(0, 0, 8, 8, 1, 6, triangles)
-
-    -- A ramp from the lower floor up to the upper one, leaving the volume at 2.9 m.
-    local ramp_first = #triangles + 1
-
-    triangles[#triangles + 1] = { 8, 0, 0, 14, 0, 6, 14, 2, 6 }
-    triangles[#triangles + 1] = { 8, 0, 0, 14, 2, 6, 8, 2, 0 }
-
-    local fog = new_fog({ volume = gas_volume({ x0 = -1, y0 = -1, x1 = 20, y1 = 9 }, -1, 3) })
-    local harness = new_harness({ fogs = { fog }, triangles = triangles })
-    local geometry = harness.geometry
-
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-
-    local cover = harness.settle()
-
-    for i = 1, ramp_first - 1 do
-        if geometry.az[i] == 0 then
-            assert_equal(true, cover[i], "a triangle of the gassed lower floor")
-        else
-            assert_nil(cover[i], "a triangle of the floor above the gas, on the same spot")
-        end
-    end
-
-    -- The volume's top (3 m) minus the sample height (0.1 m) meets the ramp 2.9 m along its 6 m.
-    local ramp_area = covered_area(geometry, ramp_first, cover[ramp_first])
-        + covered_area(geometry, ramp_first + 1, cover[ramp_first + 1])
-
-    assert_true(cover[ramp_first] ~= true and cover[ramp_first + 1] ~= true, "the whole ramp is covered")
-    assert_near(2.9 * 2, ramp_area, 0.5, "the covered part of the ramp")
-
-    for _, i in ipairs({ ramp_first, ramp_first + 1 }) do
-        local entry = cover[i]
-
-        for p = 1, entry.n, 2 do
-            assert_true(entry[p] <= 8 + 2.9 + 0.2, "a ramp piece reaches above the gas")
-        end
-    end
-end)
-
-test("a large triangle is split, also when the gas lies inside it without touching a corner", function()
-    -- All three corners are outside; only the split finds the gas.
-    local triangles = { { 0, 0, 0, 16, 0, 0, 0, 16, 0 } }
-    local rect = { x0 = 3, y0 = 3, x1 = 7, y1 = 7 }
-    local fog = new_fog({ volume = gas_volume(rect) })
-    local harness = new_harness({ fogs = { fog }, triangles = triangles })
-
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-
-    local cover = harness.settle()
-
-    assert_true(cover ~= nil and type(cover[1]) == "table", "the gas inside a large triangle was missed")
-    assert_near(16, covered_area(harness.geometry, 1, cover[1]), 3.2, "the covered part of the large triangle")
-
-    for p = 1, cover[1].n, 2 do
-        assert_true(cover[1][p] >= rect.x0 - 0.2 and cover[1][p] <= rect.x1 + 0.2
-            and cover[1][p + 1] >= rect.y0 - 0.2 and cover[1][p + 1] <= rect.y1 + 0.2,
-            "a piece lies outside the gas")
-    end
-
-    -- A large triangle wholly inside comes back as one whole triangle, with no pieces kept.
-    local inside = new_fog({ volume = gas_volume({ x0 = -5, y0 = -5, x1 = 30, y1 = 30 }) })
-    local whole = new_harness({ fogs = { inside }, triangles = triangles })
-
-    inside.fog._volume_enabled = true
-    whole.scan(1)
-    assert_equal(true, whole.settle()[1], "a large triangle inside the gas")
-end)
-
-test("overlapping clouds are covered once, and the overlap stays while one of them is on", function()
-    -- Two clouds side by side that overlap from 5.5 to 10.5 and end on the same line at 0.5.
-    local fog_a = new_fog({ section = 1, id = 1, volume = gas_volume({ x0 = 0.5, y0 = 0.5, x1 = 10.5, y1 = 10 }) })
-    local fog_b = new_fog({ section = 1, id = 2, volume = gas_volume({ x0 = 5.5, y0 = 0.5, x1 = 15.5, y1 = 10 }) })
-    local triangles = grid_floor(0, 0, 16, 8, 1, 0)
-
-    -- One triangle that the two clouds cut from different sides, A's right edge and B's left edge.
-    triangles[#triangles + 1] = { 4, 9, 0, 12, 9, 0, 8, 9.5, 0 }
-
-    local harness = new_harness({ fogs = { fog_a, fog_b }, triangles = triangles })
-    local geometry = harness.geometry
-    local both_cut = geometry.count
-
-    fog_a.fog._volume_enabled = true
-    fog_b.fog._volume_enabled = true
-    harness.scan(1)
-
-    local cover, revision = harness.settle()
-    local floor_area = 0
-
-    for i = 1, both_cut - 1 do
-        floor_area = floor_area + covered_area(geometry, i, cover[i])
-    end
-
-    -- 15 m wide from 0.5 to 8 m up, since the floor ends at 8. Along the shared line at 0.5 both
-    -- clouds cut the same triangles the same way, and those keep that cut.
-    assert_near(15 * 7.5, floor_area, 1, "the union of both clouds")
-
-    for i = 1, both_cut - 1 do
-        local entry = cover[i]
-
-        if type(entry) == "table" then
-            assert_true(covered_area(geometry, i, entry) <= 0.5 + 1e-9, "a triangle is covered more than once")
+        for i = 1, #fogs do
+            activate(fogs[i])
         end
 
-        if geometry.mid_y[i] < 0.4 and geometry.mid_x[i] > 6 and geometry.mid_x[i] < 10 then
-            assert_true(entry ~= true, "floor below the line both clouds end on is tinted")
-        end
+        harness.settle(1)
+
+        return rect_texts(harness.zones()[2])
     end
 
-    -- Cut from two sides, it takes the larger of the two parts; each is the 2 m2 triangle less a tip.
-    assert_true(type(cover[both_cut]) == "table", "a triangle cut by two clouds from different sides")
-    assert_near(1.86, covered_area(geometry, both_cut, cover[both_cut]), 0.08, "the part of that triangle")
-
-    -- A turns off; its own part clears and the overlap stays with B.
-    fog_a.fog._volume_enabled = false
-    harness.scan(2)
-
-    local samples = harness.calls.samples
-    local after, after_revision = harness.cover()
-
-    assert_true(after_revision ~= revision, "the cover revision did not change")
-    assert_equal(samples, harness.calls.samples, "switching a cloud off sampled a volume")
-
-    floor_area = 0
-
-    for i = 1, both_cut - 1 do
-        floor_area = floor_area + covered_area(geometry, i, after[i])
-
-        local mid_x = geometry.mid_x[i]
-
-        if mid_x < 5 then
-            assert_nil(after[i], "floor only cloud A covered is still tinted")
-        elseif mid_x > 6 and mid_x < 15 and geometry.mid_y[i] > 1 and geometry.mid_y[i] < 7 then
-            assert_equal(true, after[i], "the overlap or cloud B's floor lost its tint")
-        end
+    local function box(x0, y0, x1, y1, bottom)
+        return new_fog({ volume = box_volume(x0, y0, x1, y1, bottom, bottom + 2) })
     end
 
-    assert_near(10 * 7.5, floor_area, 1, "cloud B alone")
-    assert_near(1.86, covered_area(geometry, both_cut, after[both_cut]), 0.08, "cloud B's part of the cut triangle")
+    assert_equal("0,0,10,4@0", active_zone(box(0, 0, 6, 4, 0), box(6, 0, 10, 4, 0)), "side by side on one level")
+    assert_equal("0,0,6,4@0 6,0,10,4@0.6", active_zone(box(0, 0, 6, 4, 0), box(6, 0, 10, 4, 0.6)),
+        "side by side, more than half a metre apart")
+    assert_equal("0,0,10,4@0", active_zone(box(0, 0, 6, 4, 0), box(4, 0, 10, 4, 0.5)), "half a metre apart")
+    assert_equal("0,0,6,4@0 6,0,10,4@0.6", active_zone(box(0, 0, 6, 4, 0), box(4, 0, 10, 4, 0.6)),
+        "more than half a metre apart")
+    assert_equal("0,0,6,4@0 6,0,10,4@0.6", active_zone(box(4, 0, 10, 4, 0.6), box(0, 0, 6, 4, 0)),
+        "more than half a metre apart, listed the other way round")
+    assert_equal("0,0,6,4@0", active_zone(box(0, 0, 6, 4, 0), box(1, 1, 3, 3, 5)),
+        "a cloud above the middle of another's cells")
+    assert_equal("0,0,4,3@0 4,0,9,3@1 9,0,11,3@0", active_zone(box(0, 0, 4, 3, 0), box(2, 0, 9, 3, 1),
+        box(3, 0, 11, 3, 0)), "three clouds on two levels")
+
+    -- Rows of equal runs join across half a metre and not across more.
+    assert_equal("0,0,4,4@0", active_zone(box(0, 0, 4, 2, 0), box(0, 2, 4, 4, 0.5)), "rows half a metre apart")
+    assert_equal("0,0,4,2@0 0,2,4,4@0.6", active_zone(box(0, 0, 4, 2, 0), box(0, 2, 4, 4, 0.6)),
+        "rows more than half a metre apart")
+
+    -- A zone's bounds reach from its lowest to its highest level.
+    local low = box(0, 0, 4, 3, 1)
+    local high = box(10, 0, 14, 3, 7)
+    local harness = new_harness({ fogs = { low, high } })
+
+    activate(low)
+    activate(high)
+    harness.settle(1)
+
+    local zone = harness.zones()[2]
+
+    assert_equal("0 14 0 3 1 7", table.concat({ zone.min_x, zone.max_x, zone.min_y, zone.max_y, zone.min_z,
+        zone.max_z }, " "), "the bounds of a zone on two levels")
 end)
 
-test("a new geometry revision rebuilds the footprints for the new triangles", function()
-    local fog = new_fog({ volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }) })
-    local harness = new_harness({ fogs = { fog }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
-
-    fog.fog._volume_enabled = true
-    harness.scan(1)
-
-    local cover, revision = harness.settle()
-
-    assert_near(16, total_covered_area(harness.geometry, cover), 1e-6, "the first floor")
-
-    -- An Expedition section: other triangles under the same indices.
-    harness.geometry = new_geometry(grid_floor(2, 2, 12, 12, 1, 0), 2)
-
-    local rebuilt, rebuilt_revision = harness.settle()
-
-    assert_true(rebuilt_revision ~= revision, "the cover revision did not change with the geometry")
-    assert_near(4, total_covered_area(harness.geometry, rebuilt), 1e-6, "the second floor")
-    assert_equal(2, harness.calls.volume_points, "the candidates were not listed again")
-
-    -- The same table with a new revision counts as new too, as the navmesh module reuses its table.
-    local samples = harness.calls.samples
-
-    harness.geometry.revision = 3
-    harness.settle()
-    assert_true(harness.calls.samples > samples, "a new revision of the same table kept the old footprint")
-end)
-
-test("a fog whose gas cannot be read is never tinted, and its corals still show", function()
-    for label, options in pairs({
-        ["no BuffVolume"] = { buff_volume = false },
-        ["an inverted BuffVolume"] = { buff_volume = "inverse" },
-        ["no volume"] = { volume = false },
+test("a rectangle lies at the height that keeps its whole volume on the player's floor", function()
+    for _, case in ipairs({
+        { height = 2, lift = 0 },
+        { height = 2.5, lift = 0 },
+        { height = 4, lift = 1.5 },
+        { height = 5, lift = 2.5 },
+        { height = 8, lift = 4 },
+        { height = 30, lift = 15 },
     }) do
-        local fog = new_fog(options)
-        local coral = new_coral({})
-        local harness = new_harness({ fogs = { fog }, corals = { coral }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
+        local fog = new_fog({ volume = box_volume(0, 0, 3, 2, 10, 10 + case.height) })
+        local harness = new_harness({ fogs = { fog } })
 
-        fog.fog._volume_enabled = true
-        harness.scan(1)
+        activate(fog)
+        harness.sampled = {}
+        harness.settle(1)
 
-        assert_nil(harness.settle(), label .. ": the floor is tinted")
-        assert_equal(0, harness.calls.samples, label .. ": a volume was sampled")
-        assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, label .. ": the coral")
+        local zone = harness.zones()[2]
+
+        assert_equal(10 + case.lift, zone.rects[5], "the height of a rectangle of a volume " .. case.height .. " m tall")
+        assert_equal(10 + case.height * 0.5, harness.sampled[1].z,
+            "the height a volume " .. case.height .. " m tall is asked at")
     end
 
-    -- A cloud needs no coral to be covered.
-    local lone_fog = new_fog({ volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }) })
-    local lone = new_harness({ fogs = { lone_fog }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
+    -- A volume whose corners lie at several heights starts at their mean.
+    local tilted = box_volume(0, 0, 3, 2, 0, 5)
 
-    lone_fog.fog._volume_enabled = true
-    lone.scan(1)
-    assert_true(lone.settle() ~= nil, "a cloud without a coral is not covered")
+    tilted.points[3].z = 2
+    tilted.points[4].z = 2
+    tilted.height = 3
+
+    local fog = new_fog({ volume = tilted })
+    local harness = new_harness({ fogs = { fog }, player = player_at(1, 1, 4.85) })
+
+    activate(fog)
+    harness.sampled = {}
+    harness.scan(1)
+    assert_equal(1.5, harness.zones()[2].rects[5], "the height of a rectangle of a tilted volume")
+    assert_equal(2.5, harness.sampled[1].z, "the height a tilted volume is asked at")
+
+    -- Its bounds reach from the lowest corner to its height above the highest.
+    assert_equal(ACTIVE, (harness.indicator()), "the state just below the top of a tilted volume")
+    harness.player = player_at(1, 1, 4.95)
+    harness.scan(2)
+    assert_equal(SAFE, (harness.indicator()), "the state above the top of a tilted volume")
+    harness.player = player_at(1, 1, 0.2)
+    harness.scan(3)
+    assert_equal(ACTIVE, (harness.indicator()), "the state just above the lowest corner of a tilted volume")
+    harness.player = player_at(1, 1, -0.2)
+    harness.scan(4)
+    assert_equal(SAFE, (harness.indicator()), "the state below the lowest corner of a tilted volume")
 end)
 
-test("an engine failure switches off that cloud's tint alone", function()
-    local broken = new_fog({ section = 1, id = 1, volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }) })
-    local sound = new_fog({ section = 1, id = 2, volume = gas_volume({ x0 = 6, y0 = 0, x1 = 10, y1 = 4 }) })
-    local coral = new_coral({ section = 1, id = 1 })
-    local harness = new_harness({
-        settings = { debug_mode = true },
-        fogs = { broken, sound },
-        corals = { coral },
-        triangles = grid_floor(0, 0, 10, 4, 1, 0),
-    })
+test("a zone is rebuilt only when a cloud of its phase changes", function()
+    local fog = new_fog({ volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local other = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    local harness = new_harness({ settings = { debug_mode = true }, fogs = { fog, other } })
 
-    broken.volume.refuses = true
-    broken.fog._volume_enabled = true
-    sound.fog._volume_enabled = true
+    local function rebuilds(phase)
+        return #harness.lines_with("[Radar] pox gas zone | phase=" .. phase)
+    end
+
+    -- The discovery builds both, empty.
     harness.scan(1)
+    harness.scan(2)
+    harness.scan(3)
+    assert_equal(1, rebuilds("warning"), "warning zone builds after the discovery")
+    assert_equal(1, rebuilds("active"), "active zone builds after the discovery")
 
-    local cover = harness.settle()
+    warn(fog)
+    harness.scan(4)
+    harness.scan(5)
+    assert_equal(2, rebuilds("warning"), "warning zone builds after a warning started")
+    assert_equal(1, rebuilds("active"), "the active zone was rebuilt for a warning")
 
-    assert_near(16, total_covered_area(harness.geometry, cover), 1e-6, "the sound cloud's floor")
+    -- A second warning joins the zone.
+    warn(other)
+    harness.scan(6)
+    assert_equal(3, rebuilds("warning"), "warning zone builds after a second warning")
+    assert_equal("0,0,10,10@0 20,0,30,10@0", rect_texts(harness.zones()[1]), "the warning zone of two clouds")
 
-    for i = 1, harness.geometry.count do
-        if harness.geometry.mid_x[i] < 5 then
-            assert_nil(cover[i], "floor of the cloud whose volume failed is tinted")
+    -- The first turns harmful and moves from one zone to the other.
+    activate(fog)
+    harness.scan(12.5)
+    harness.scan(12.75)
+    assert_equal(4, rebuilds("warning"), "warning zone builds after a cloud left it")
+    assert_equal(2, rebuilds("active"), "active zone builds after a cloud joined it")
+    assert_equal("20,0,30,10@0", rect_texts(harness.zones()[1]), "the warning zone after a cloud left it")
+    assert_equal("0,0,10,10@0", rect_texts(harness.zones()[2]), "the active zone after a cloud joined it")
+
+    switch_off(fog)
+    harness.scan(40)
+    harness.scan(41)
+    assert_equal(4, rebuilds("warning"), "the warning zone was rebuilt when harmful gas ended")
+    assert_equal(3, rebuilds("active"), "active zone builds after the gas ended")
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- The indicator state
+-- ------------------------------------------------------------------------------------------
+
+test("the indicator state follows where the player stands and what the gas there does", function()
+    local fog = new_fog({ volume = box_volume(0, 0, 10, 10, -1, 3) })
+    local harness = new_harness({ fogs = { fog } })
+
+    local function state_text()
+        return table.concat({ harness.indicator() }, " ")
+    end
+
+    harness.scan(1)
+    assert_equal("1 0 8.5", state_text(), "outside every volume")
+
+    harness.player = player_at(5, 5, 0)
+    harness.scan(2)
+    assert_equal("2 0 8.5", state_text(), "inside a volume whose gas is off")
+
+    -- The warning is first seen at 10 s; the time it has left follows the gameplay clock between
+    -- the scans as well.
+    warn(fog)
+    harness.scan(10)
+    assert_equal("3 8.5 8.5", state_text(), "inside a volume whose gas starts to warn")
+    harness.clock.t = 12.25
+    assert_equal("3 6.25 8.5", state_text(), "the time left between two scans")
+    harness.scan(12.5)
+    assert_equal("3 6 8.5", state_text(), "the time left after the next scan")
+
+    -- A client counts from the first sight, so its count can run out before the gas is seen to start.
+    harness.scan(19)
+    assert_equal("3 -0.5 8.5", state_text(), "a warning that outlasts its count")
+
+    activate(fog)
+    harness.scan(19.25)
+    assert_equal("4 0 8.5", state_text(), "inside harmful gas")
+
+    fog.fog._fade_time = 2
+    harness.scan(40)
+    assert_equal("4 0 8.5", state_text(), "inside gas that fades")
+
+    switch_off(fog)
+    harness.scan(42)
+    assert_equal("2 0 8.5", state_text(), "inside a volume whose gas was switched off")
+
+    harness.player = player_at(50, 5, 0)
+    harness.scan(43)
+    assert_equal("1 0 8.5", state_text(), "after leaving the volume")
+end)
+
+test("the indicator hides without a usable Radar player", function()
+    local fog = new_fog()
+    local harness = new_harness({ fogs = { fog }, player = { usable = false, position = { x = 5, y = 5, z = 0 } } })
+
+    activate(fog)
+    harness.settle(1)
+    assert_nil(harness.indicator(), "a state without a usable Radar player")
+    assert_equal(1, harness.zones()[2].rect_count, "the zones without a usable Radar player")
+
+    harness.player = { usable = true }
+    harness.scan(2)
+    assert_nil(harness.indicator(), "a state without a position")
+
+    harness.player = player_at(5, 5, 0)
+    harness.scan(3)
+    assert_equal(ACTIVE, (harness.indicator()), "the state once the Radar player is usable")
+end)
+
+test("the player is tested a tenth of a metre up, as the game tests a unit", function()
+    local fog = new_fog({ volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local harness = new_harness({ settings = { show_pox_gas_floor = false }, fogs = { fog },
+        player = player_at(3.3, 4.7, -0.05) })
+
+    harness.sampled = {}
+    harness.scan(1)
+    assert_equal(POTENTIAL, (harness.indicator()), "the state just below the volume's floor")
+    assert_equal(1, #harness.sampled, "tests of the player's place")
+    assert_equal("3.3 4.7 0.05", string.format("%g %g %g", harness.sampled[1].x, harness.sampled[1].y,
+        harness.sampled[1].z), "the place the player was tested at")
+
+    for _, case in ipairs({
+        { z = -0.2, state = SAFE, name = "further below the floor" },
+        { z = 1.85, state = POTENTIAL, name = "just below the top" },
+        { z = 1.95, state = SAFE, name = "with the tested point above the top" },
+    }) do
+        harness.player = player_at(3.3, 4.7, case.z)
+        harness.scan()
+        assert_equal(case.state, (harness.indicator()), "the state " .. case.name)
+    end
+end)
+
+test("only a cloud that holds the player and could raise the state is asked", function()
+    local settings = { show_pox_gas_floor = false }
+    local corner = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2, function(x, y)
+        return x + y <= 10
+    end) })
+    local harness = new_harness({ settings = settings, fogs = { corner }, player = player_at(50, 50, 0) })
+
+    harness.scan(1)
+    assert_equal(0, harness.calls.samples, "a cloud far from the player was asked")
+    assert_equal(SAFE, (harness.indicator()), "the state far from every cloud")
+
+    -- Within the corners' bounds and outside the volume.
+    harness.player = player_at(8, 8, 0)
+    harness.scan(2)
+    assert_equal(1, harness.calls.samples, "tests within a cloud's bounds")
+    assert_equal(SAFE, (harness.indicator()), "the state within the bounds and outside the volume")
+
+    -- Above and below a cloud's height no question is asked either.
+    for _, z in ipairs({ 2.5, -0.5 }) do
+        harness.player = player_at(2, 2, z)
+        harness.scan()
+        assert_equal(1, harness.calls.samples, "a cloud was asked for a player at the height " .. z)
+        assert_equal(SAFE, (harness.indicator()), "the state at the height " .. z)
+    end
+
+    -- Three clouds around the player, from the least to the most dangerous.
+    local idle = new_fog({ id = 1 })
+    local second_idle = new_fog({ id = 2 })
+    local warning = new_fog({ id = 3 })
+    local active = new_fog({ id = 4 })
+
+    warn(warning)
+    activate(active)
+
+    for _, case in ipairs({
+        { fogs = { idle, second_idle }, state = POTENTIAL, asked = 1, name = "two clouds whose gas is off" },
+        { fogs = { idle, warning, active }, state = ACTIVE, asked = 3, name = "rising danger" },
+        { fogs = { active, warning, idle }, state = ACTIVE, asked = 1, name = "harmful gas first" },
+        { fogs = { warning, idle, second_idle }, state = IMMINENT, asked = 1, name = "a warning first" },
+        { fogs = { warning, warning }, state = IMMINENT, asked = 2, name = "two warnings" },
+    }) do
+        local fogs = {}
+
+        -- A fog unit is listed once, so the second of two equal clouds is a copy.
+        for i = 1, #case.fogs do
+            fogs[i] = case.fogs[i]
+
+            for j = 1, i - 1 do
+                if fogs[j] == fogs[i] then
+                    fogs[i] = new_fog({ id = 9 })
+                    warn(fogs[i])
+                end
+            end
         end
+
+        local around = new_harness({ settings = settings, fogs = fogs, player = player_at(5, 5, 0) })
+
+        around.scan(1)
+        assert_equal(case.state, (around.indicator()), case.name .. ": the state")
+        assert_equal(case.asked, around.calls.samples, case.name .. ": clouds asked")
     end
-
-    assert_equal(1, harness.lines_with("[Radar] pox gas footprint failed"), "the failure was not logged once")
-    assert_equal(CORAL_ACTIVE_KIND, harness.point_of(coral).kind, "the failing cloud's coral")
-
-    local samples = broken.samples
-
-    for t = 2, 5 do
-        harness.scan(t)
-        harness.cover()
-    end
-
-    assert_equal(samples, broken.samples, "the failing volume was asked again")
-    assert_equal(1, harness.lines_with("[Radar] pox gas footprint failed"), "the failure was logged again")
-
-    -- A fog unit that goes away mid-build fails the same way, without an engine call on it.
-    local leaving = new_fog({ volume = gas_volume(GAS_RECT) })
-    local left = new_harness({ fogs = { leaving }, triangles = grid_floor(0, 0, 20, 20, 1, 0) })
-
-    leaving.fog._volume_enabled = true
-    left.scan(1)
-    left.cover()
-    left.alive[leaving] = nil
-
-    local asked = leaving.samples
-
-    assert_nil(left.settle(), "a cloud whose unit left is tinted")
-    assert_equal(asked, leaving.samples, "a dead unit's volume was sampled")
 end)
 
-test("the mission reset and disabling the mod clear everything", function()
-    local fog = new_fog({ volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }) })
-    local coral = new_coral({})
-    local harness = new_harness({ fogs = { fog }, corals = { coral }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
+test("on the host a cloud the mutator never starts is no hazard, and its own timer counts a warning down", function()
+    local started = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local inert = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    local harness = new_harness({ settings = { show_pox_gas_floor = false, debug_mode = true },
+        fogs = { started, inert }, player = player_at(25, 5, 0) })
+    local entry = { cloud_unit = started, phase = "inactive", activating_timer = 0 }
 
-    fog.fog._volume_enabled = true
+    -- A client has no cloud list, so every cloud whose gas is off is a potential danger.
     harness.scan(1)
+    assert_equal(POTENTIAL, (harness.indicator()), "a client inside a cloud whose gas is off")
 
-    local _, revision = harness.settle()
-    local discovered = harness.calls.get_components
+    -- The host's list leaves out the cloud it found no floor for.
+    harness.mutator._alternating_gas_clouds = { entry }
+    harness.scan(2)
+    assert_equal(SAFE, (harness.indicator()), "the host inside a cloud it never starts")
+    assert_equal(1, inert.samples, "a cloud the host never starts was asked")
+
+    harness.player = player_at(5, 5, 0)
+    harness.scan(3)
+    assert_equal(POTENTIAL, (harness.indicator()), "the host inside a cloud it runs")
+
+    -- The game's own timer, however long ago the warning was first seen.
+    warn(started)
+    entry.phase = "activating"
+    entry.activating_timer = 3.2
+    harness.scan(10)
+
+    local state, remaining, duration = harness.indicator()
+
+    assert_equal(IMMINENT, state, "the host inside a cloud that warns")
+    assert_near(3.2, remaining, 1e-9, "the time left by the host's timer")
+    assert_equal(WARNING_DURATION, duration, "the warning time")
+    harness.clock.t = 11
+    assert_near(2.2, select(2, harness.indicator()), 1e-9, "the time left a second later")
+    entry.activating_timer = 1.5
+    harness.scan(11.5)
+    assert_near(1.5, select(2, harness.indicator()), 1e-9, "the time left after the game's timer moved")
+    assert_equal(1, #harness.lines_with("state=imminent cloud=1/1 remaining=3.20 timer=host t=10.00"),
+        "the debug line of a warning timed by the host")
+
+    -- Without a timer to read, the first sight counts.
+    for _, change in ipairs({
+        function()
+            entry.phase = "active"
+        end,
+        function()
+            entry.phase = "activating"
+            entry.activating_timer = nil
+        end,
+        function()
+            entry.activating_timer = -1
+        end,
+    }) do
+        change()
+        harness.scan(12)
+        assert_near(10 + WARNING_DURATION - 12, select(2, harness.indicator()), 1e-9, "the time left by first sight")
+    end
+
+    -- A list that is replaced is linked again, and a flag the game shows counts with or without one.
+    harness.mutator._alternating_gas_clouds = { { cloud_unit = inert, phase = "inactive" } }
+    harness.player = player_at(25, 5, 0)
+    harness.scan(13)
+    assert_equal(POTENTIAL, (harness.indicator()), "the host inside a cloud of a new list")
+    harness.mutator._alternating_gas_clouds = {}
+    harness.scan(14)
+    assert_equal(SAFE, (harness.indicator()), "the host inside a cloud an empty list leaves out")
+    activate(inert)
+    harness.scan(15)
+    assert_equal(ACTIVE, (harness.indicator()), "harmful gas of a cloud the list leaves out")
+
+    -- A cloud discovered later is linked to the list the host already has.
+    local known = new_fog({ id = 1, volume = box_volume(0, 0, 10, 10, 0, 2) })
+    local later = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, 0, 2) })
+    local growing = new_harness({ settings = { show_pox_gas_floor = false }, fogs = { known },
+        player = player_at(25, 5, 0) })
+
+    growing.mutator._alternating_gas_clouds = {
+        { cloud_unit = known, phase = "inactive" },
+        { cloud_unit = later, phase = "inactive" },
+    }
+    growing.scan(1)
+    assert_equal(SAFE, (growing.indicator()), "the host where no cloud is known yet")
+    growing.fogs[2] = later
+    growing.alive[later] = true
+    growing.scan(2)
+    assert_equal(POTENTIAL, (growing.indicator()), "the host inside a cloud discovered after its list was linked")
+end)
+
+test("of the warnings around the player the one that ends first counts", function()
+    local early = new_fog({ id = 1 })
+    local late = new_fog({ id = 2 })
+    local harness = new_harness({ settings = { show_pox_gas_floor = false, debug_mode = true }, fogs = { late, early },
+        player = player_at(5, 5, 0) })
+
+    warn(early)
+    harness.scan(10)
+    warn(late)
+    harness.scan(13)
+
+    local state, remaining = harness.indicator()
+
+    assert_equal(IMMINENT, state, "the state inside two warnings")
+    assert_near(10 + WARNING_DURATION - 13, remaining, 1e-9, "the time left of the earlier warning")
+
+    -- The earlier one turns harmful; the state is the more dangerous one.
+    activate(early)
+    harness.scan(18.5)
+    assert_equal(ACTIVE, (harness.indicator()), "the state inside a warning and harmful gas")
+
+    switch_off(early)
+    harness.scan(19)
+    state, remaining = harness.indicator()
+    assert_equal(IMMINENT, state, "the state inside the later warning")
+    assert_near(13 + WARNING_DURATION - 19, remaining, 1e-9, "the time left of the later warning")
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- Failures, resets and logs
+-- ------------------------------------------------------------------------------------------
+
+test("a failing scan drops what it held, rests five seconds and tries again", function()
+    local fog = new_fog()
+    local harness = new_harness({ settings = { debug_mode = true }, fogs = { fog }, player = player_at(5, 5, 0) })
+
+    activate(fog)
+    harness.settle(100)
+    assert_equal(ACTIVE, (harness.indicator()), "the state before the failure")
+
+    harness.fail_get_units = "component system refused"
+    harness.scan(101)
+    assert_nil(harness.zones(), "zones were kept after a failed scan")
+    assert_nil(harness.indicator(), "the indicator state was kept after a failed scan")
+
+    local asked = harness.calls.get_units
+    local failures = harness.lines_with("[Radar] pox gas scan failed | ")
+
+    assert_equal(1, #failures, "lines for the failed scan")
+    assert_true(failures[1]:find("component system refused", 1, true) ~= nil, "the failure's text")
+
+    harness.scan(103)
+    harness.scan(105.9)
+    assert_equal(asked, harness.calls.get_units, "the scan ran during its rest")
+
+    harness.scan(106)
+    assert_equal(asked + 1, harness.calls.get_units, "the scan did not try again after its rest")
+    assert_equal(1, #harness.lines_with("[Radar] pox gas scan failed | "), "the same failure was logged twice")
+
+    -- A clock that starts over belongs to another mission, and the rest ends with the old one.
+    harness.fail_get_units = nil
+    harness.scan(111.5)
+    harness.fail_get_units = "component system refused again"
+    harness.scan(112)
+    assert_equal(2, #harness.lines_with("[Radar] pox gas scan failed | "), "another failure was not logged")
+    harness.fail_get_units = nil
+    asked = harness.calls.get_units
+    harness.scan(1)
+    assert_equal(asked + 1, harness.calls.get_units, "the scan rested into a new mission")
+    harness.settle(2)
+    assert_equal(ACTIVE, (harness.indicator()), "the state after the failures")
+    assert_equal(1, harness.zones()[2].rect_count, "the zone after the failures")
+end)
+
+test("a new mission and disabling the mod start clean", function()
+    local fog = new_fog()
+    local harness = new_harness({ fogs = { fog }, player = player_at(5, 5, 0) })
+
+    activate(fog)
+    harness.settle(1)
+    assert_equal(1, harness.zones()[2].rect_count, "the zone before the reset")
 
     harness.env._reset_pox_gas_state()
-    assert_nil(harness.cover(), "the cover outlived the reset")
+    assert_nil(harness.zones(), "zones after the mission reset")
+    assert_nil(harness.indicator(), "the indicator state after the mission reset")
 
-    harness.scan(2)
-    assert_true(harness.calls.get_components > discovered, "the next mission was not discovered")
+    harness.settle(2)
+    assert_equal(2, harness.calls.volume_points, "the volume was not read anew after the mission reset")
+    assert_equal(1, harness.zones()[2].rect_count, "the zone of the next mission")
 
-    local _, next_revision = harness.settle()
+    harness.mod.on_disabled("first", "second")
+    assert_equal(1, #harness.previous_on_disabled, "calls of the handler installed before")
+    assert_equal("first second", table.concat(harness.previous_on_disabled[1], " "), "the handler's arguments")
+    assert_nil(harness.zones(), "zones after the mod was disabled")
+    assert_nil(harness.indicator(), "the indicator state after the mod was disabled")
 
-    assert_true(next_revision ~= revision, "the new mission reuses a cover revision")
+    -- A scan's rest after a failure ends with the mission as well.
+    harness.fail_get_units = "component system refused"
+    harness.scan(10)
+    harness.fail_get_units = nil
+    harness.env._reset_pox_gas_state()
 
-    harness.mod.on_disabled("a", "b")
-    assert_equal(1, harness.previous_on_disabled_calls, "the earlier disable handler was not called")
-    assert_nil(harness.cover(), "the cover outlived disabling the mod")
+    local asked = harness.calls.get_units
+
+    harness.scan(11)
+    assert_equal(asked + 1, harness.calls.get_units, "the scan rested into the next mission")
 end)
 
--- ------------------------------------------------------------------------------------------
--- The debug capture
--- ------------------------------------------------------------------------------------------
+test("debug mode writes the discovery, each phase, footprint, zone and indicator state once", function()
+    local fog = new_fog({ section = 2, id = 7, position = { x = 5, y = 5, z = 0 } })
+    local bare = new_fog({ id = false, position = { x = 20, y = 0, z = 1 }, buff_volume = false })
+    local harness = new_harness({ settings = { debug_mode = true }, fogs = { fog, bare }, player = player_at(5, 5, 0) })
 
-test("debug logs write the capture once per change, and nothing without debug mode", function()
-    local fog = new_fog({ section = 2, id = 3, position = { x = 5, y = 6, z = 0 },
-        volume = gas_volume({ x0 = 0, y0 = 0, x1 = 4, y1 = 4 }) })
-    local coral = new_coral({ section = 2, id = 3 })
-    local quiet = new_harness({ fogs = { fog }, corals = { coral }, triangles = grid_floor(0, 0, 4, 4, 1, 0) })
+    local function new_lines()
+        local lines = table.concat(harness.lines, "\n")
 
-    fog.fog._volume_enabled = true
-    quiet.scan(1)
-    quiet.settle()
-    assert_equal(0, #quiet.lines, "something was logged without debug mode")
-    assert_equal(1, quiet.calls.volume_points, "the volume was read for a log nobody asked for")
+        harness.lines = {}
 
-    fog.fog._volume_enabled = nil
-
-    local harness = new_harness({
-        settings = { debug_mode = true },
-        fogs = { fog },
-        corals = { coral },
-        triangles = grid_floor(0, 0, 4, 4, 1, 0),
-        player = { usable = true, position = { x = 20, y = 20, z = 0 } },
-    })
+        return lines
+    end
 
     harness.scan(1)
+    assert_equal(table.concat({
+        "[Radar] pox gas discovery | fog_units=2 clouds=2 readable=1",
+        "[Radar] pox gas cloud | cloud=2/7 index=1 pos=5.0,5.0,0.0 readable=true phase=dormant volume=true "
+            .. "size=10.0x10.0 base=-1.0 height=4.0 buff_volume=true buff=in_toxic_gas heroes=nil villains=nil "
+            .. "side=both inverse=false",
+        "[Radar] pox gas cloud | cloud=- index=2 pos=20.0,0.0,1.0 readable=false phase=dormant volume=false "
+            .. "buff_volume=false",
+        "[Radar] pox gas footprint | cloud=2/7 index=1 cells=100 runs=10 samples=100 steps=1",
+        "[Radar] pox gas zone | phase=warning clouds=0 runs=0 rectangles=0 t=1.00",
+        "[Radar] pox gas zone | phase=active clouds=0 runs=0 rectangles=0 t=1.00",
+        "[Radar] pox gas indicator | state=potential cloud=2/7 remaining=- timer=- t=1.00",
+    }, "\n"), new_lines(), "the lines of the first scan")
+
     harness.scan(2)
+    assert_equal("", new_lines(), "the lines of a scan without a change")
 
-    assert_equal(1, harness.lines_with("[Radar] pox gas discovery | fog_units=1 clouds=1 tintable=1 coral_units=1 "
-        .. "corals=1 unlinked_corals=0"), "the discovery summary")
-    assert_equal(1, harness.lines_with("[Radar] pox gas cloud | cloud=2/3 index=1 pos=5.0,6.0,0.0 tintable=true "
-        .. "phase=dormant volume=true points=4 height=4 buff_volume=true buff=in_toxic_gas"), "the cloud line")
-    assert_equal(0, harness.lines_with("[Radar] pox gas phase"), "a phase line without a change")
-    assert_equal(1, harness.lines_with("[Radar] pox gas exposure | inside=none"), "the first exposure line")
-
-    fog.fog._low_gas_created = true
+    warn(fog)
     harness.scan(3)
-    harness.scan(3.25)
-    assert_equal(1, harness.lines_with("[Radar] pox gas phase | cloud=2/3 index=1 phase=warning t=3.00"),
-        "the warning line")
+    assert_equal(table.concat({
+        "[Radar] pox gas phase | cloud=2/7 index=1 phase=warning t=3.00",
+        "[Radar] pox gas zone | phase=warning clouds=1 runs=10 rectangles=1 t=3.00",
+        "[Radar] pox gas indicator | state=imminent cloud=2/7 remaining=8.50 timer=sight t=3.00",
+    }, "\n"), new_lines(), "the lines of a warning")
 
-    fog.fog._low_gas_created = nil
-    fog.fog._volume_enabled = true
+    activate(fog)
     harness.scan(11.5)
-    harness.settle()
-    assert_equal(1, harness.lines_with("phase=active t=11.50"), "the active line")
-    assert_equal(1, harness.lines_with("[Radar] pox gas footprint | cloud=2/3 candidates=32 full=32 partial=0"),
-        "the footprint line")
+    assert_equal(table.concat({
+        "[Radar] pox gas phase | cloud=2/7 index=1 phase=active t=11.50",
+        "[Radar] pox gas zone | phase=warning clouds=0 runs=0 rectangles=0 t=11.50",
+        "[Radar] pox gas zone | phase=active clouds=1 runs=10 rectangles=1 t=11.50",
+        "[Radar] pox gas indicator | state=active cloud=2/7 remaining=- timer=- t=11.50",
+    }, "\n"), new_lines(), "the lines of harmful gas")
 
-    -- The Radar player walks into the gas; the game's own test at their feet says so once.
-    harness.player.position = { x = 2, y = 2, z = 0 }
-    harness.scan(12)
-    harness.scan(12.25)
-    assert_equal(1, harness.lines_with("[Radar] pox gas exposure | inside=2/3 t=12.00"), "the exposure line")
+    fog.fog._fade_time = 2
+    harness.scan(40)
+    assert_equal("[Radar] pox gas phase | cloud=2/7 index=1 phase=fading t=40.00", new_lines(), "the lines of a fade")
 
-    fog.fog._fade_time = 3
-    harness.scan(27)
-    assert_equal(1, harness.lines_with("phase=fading t=27.00"), "the fading line")
+    switch_off(fog)
+    harness.scan(42)
+    assert_equal(table.concat({
+        "[Radar] pox gas phase | cloud=2/7 index=1 phase=dormant t=42.00",
+        "[Radar] pox gas zone | phase=active clouds=0 runs=0 rectangles=0 t=42.00",
+        "[Radar] pox gas indicator | state=potential cloud=2/7 remaining=- timer=- t=42.00",
+    }, "\n"), new_lines(), "the lines of the gas ending")
 
-    fog.fog._fade_time = nil
-    fog.fog._volume_enabled = false
-    harness.scan(32)
-    assert_equal(1, harness.lines_with("phase=dormant t=32.00"), "the dormant line")
-    assert_equal(2, harness.lines_with("[Radar] pox gas exposure | inside=none"), "leaving the gas")
-    assert_equal(0, harness.lines_with("failed"), "a failure was logged")
+    harness.player = player_at(50, 50, 0)
+    harness.scan(43)
+    assert_equal("[Radar] pox gas indicator | state=safe remaining=- timer=- t=43.00", new_lines(),
+        "the line of leaving the volume")
+
+    harness.player = { usable = false }
+    harness.scan(44)
+    assert_equal("[Radar] pox gas indicator | state=hidden remaining=- timer=- t=44.00", new_lines(),
+        "the line of losing the Radar player")
+
+    -- Nothing is written without debug mode.
+    local quiet_fog = new_fog()
+    local quiet = new_harness({ fogs = { quiet_fog }, player = player_at(5, 5, 0) })
+
+    warn(quiet_fog)
+    quiet.settle(1)
+    activate(quiet_fog)
+    quiet.scan(10)
+    quiet.fail_get_units = "component system refused"
+    quiet.scan(11)
+    assert_equal(0, #quiet.lines, "lines without debug mode")
+end)
+
+test("a resting scan and the two questions of a draw create nothing", function()
+    local warning = new_fog({ id = 1 })
+    local active = new_fog({ id = 2, volume = box_volume(20, 0, 30, 10, -1, 3) })
+    local idle = new_fog({ id = 3, volume = box_volume(40, 0, 50, 10, -1, 3) })
+    local harness = new_harness({ fogs = { idle, warning, active }, player = player_at(5, 5, 0), quiet = true })
+    local scan = harness.env._scan_pox_gas
+    local clock = harness.clock
+    local mod = harness.mod
+
+    warn(warning)
+    activate(active)
+    harness.scan(1)
+    harness.scan(1.25)
+    assert_equal(1, harness.zones()[1].rect_count, "the warning zone before the count")
+    assert_equal(1, harness.zones()[2].rect_count, "the active zone before the count")
+    assert_equal(IMMINENT, (harness.indicator()), "the state before the count")
+
+    local sampled = harness.calls.samples
+
+    assert_equal(0, created_kilobytes(2000, function()
+        clock.t = clock.t + 0.25
+        scan()
+    end), "kilobytes 2000 resting scans created")
+    assert_equal(sampled + 4000, harness.calls.samples, "player tests of the counted scans")
+
+    assert_equal(0, created_kilobytes(2000, function()
+        mod:get_pox_gas_patches()
+    end), "kilobytes 2000 questions of the patch renderer created")
+    assert_equal(0, created_kilobytes(2000, function()
+        clock.t = clock.t + 0.016
+        mod:get_pox_gas_indicator()
+    end), "kilobytes 2000 questions of the indicator created")
 end)
 
 -- ------------------------------------------------------------------------------------------
--- The renderer's tint pass
+-- The zones through the patch renderer
 -- ------------------------------------------------------------------------------------------
 
 local CENTER_X, CENTER_Y = 110, 310
 local UI_SCALE = 4 / 3
 local PROJECTION_RADIUS = 142
-local LAYER = 103
-local BELOW_COLOR = { 55, 120, 98, 76 }
-local CURRENT_COLOR = { 80, 101, 133, 96 }
-local ABOVE_COLOR = { 32, 120, 150, 185 }
-local GAS_COLOR = { 90, 130, 220, 40 }
+local RADAR_RANGE = 25
+local POX_GAS_COLOR = { 90, 130, 220, 40 }
+local FAINT_OPACITY = 0.4
 
---- Loads a fresh renderer and clipper for a geometry and radar style.
+--- Loads a fresh patch renderer and clipper for a mod whose only hazard is the module's Pox Gas.
 -- The fake `Color` stamps the frame it was made in, and the fake `Gui.triangle` refuses a colour
 -- from another frame, since the engine's colours do not outlive theirs.
--- ?tab: options `style`, `colors` (colour by prefix) and `cover` (a function, or false for a mod
--- without the Pox Gas method)
-local function new_renderer(geometry, options)
-    options = options or {}
-
-    local harness = { emitted = {}, geometry = geometry, frame = 0, colors = options.colors or {},
-        cover_calls = 0, selections = 0 }
+-- ?tab: colors colour by setting prefix
+local function new_renderer(module_mod, colors)
+    local harness = { emitted = {}, frame = 0 }
     local mod = {}
-    local previous_get_mod = rawget(_G, "get_mod")
-    local previous = { Gui = rawget(_G, "Gui"), Vector3 = rawget(_G, "Vector3"), Color = rawget(_G, "Color"),
-        Quaternion = rawget(_G, "Quaternion") }
-    local forward = { x = 0, y = 1 }
+    local previous = { get_mod = rawget(_G, "get_mod"), Gui = rawget(_G, "Gui"), Vector3 = rawget(_G, "Vector3"),
+        Color = rawget(_G, "Color"), require = rawget(_G, "require") }
 
-    harness.forward = forward
-    harness.mod = mod
-
-    function mod:get(id)
-        if id == "radar_style" then
-            return options.style or "circle"
-        end
-
+    function mod:get()
         return nil
     end
 
@@ -1391,54 +1891,32 @@ local function new_renderer(geometry, options)
         return false
     end
 
-    function mod:get_map_geometry_source()
-        return "live"
-    end
-
     function mod:get_radar_color(prefix, fallback)
-        return harness.colors[prefix] or fallback
+        return colors and colors[prefix] or fallback
     end
 
-    function mod:ensure_navmesh_geometry()
-        return harness.geometry
+    function mod:radar_profiler_value()
     end
 
-    function mod:radar_profiler_value(name, value)
-        harness[name] = value
-    end
-
-    function mod:get_navmesh_nearby_buckets(_, _, _, out_buckets)
-        local n = 0
-
-        harness.selections = harness.selections + 1
-
-        for _, bucket in pairs(harness.geometry.buckets) do
-            n = n + 1
-            out_buckets[n] = bucket
-        end
-
-        return n
+    function mod:radar_projection_forward()
+        return nil, nil
     end
 
     function mod:io_dofile(path)
         return assert(loadfile(path .. ".lua"))()
     end
 
-    if options.cover ~= false then
-        function mod:get_pox_gas_floor_cover(asked_geometry)
-            harness.cover_calls = harness.cover_calls + 1
-            assert(asked_geometry == harness.geometry, "the cover was asked for another geometry")
-
-            if harness.cover == nil then
-                return nil, nil
-            end
-
-            return harness.cover, harness.cover_revision
-        end
+    function mod:get_pox_gas_patches()
+        return module_mod:get_pox_gas_patches()
     end
 
     rawset(_G, "get_mod", function()
         return mod
+    end)
+    rawset(_G, "require", function(name)
+        assert(name == "scripts/managers/ui/ui_renderer", "unexpected require of " .. tostring(name))
+
+        return {}
     end)
     rawset(_G, "Vector3", function(x, _, z)
         return { x, z }
@@ -1446,11 +1924,6 @@ local function new_renderer(geometry, options)
     rawset(_G, "Color", function(a, r, g, b)
         return { a, r, g, b, frame = harness.frame }
     end)
-    rawset(_G, "Quaternion", {
-        forward = function()
-            return forward
-        end,
-    })
     rawset(_G, "Gui", {
         triangle = function(_, a, b, c, layer, color)
             assert(color.frame == harness.frame, "a colour from another frame was drawn")
@@ -1459,941 +1932,1105 @@ local function new_renderer(geometry, options)
     })
 
     harness.renderer = assert(loadfile(RENDERER_PATH))()
-    harness.clip_and_emit = assert(loadfile(CLIPPER_PATH))()
 
-    for name, value in pairs(previous) do
-        rawset(_G, name, value)
+    for _, name in ipairs({ "get_mod", "Gui", "Vector3", "Color", "require" }) do
+        rawset(_G, name, previous[name])
     end
 
-    rawset(_G, "get_mod", previous_get_mod)
+    --- Draws one frame and returns its triangles with the area they cover in square metres.
+    function harness.draw(t, player, style)
+        local area = 0
 
-    function harness.draw(t, player, range)
         harness.frame = harness.frame + 1
         harness.emitted = {}
         harness.renderer.draw({ gui = {}, scale = UI_SCALE, render_settings = { start_layer = 100 } }, t, player, {},
-            CENTER_X, CENTER_Y, PROJECTION_RADIUS, range, 3, 1)
+            CENTER_X, CENTER_Y, PROJECTION_RADIUS, RADAR_RANGE, 2, style)
 
-        return harness.emitted
-    end
+        for k = 1, #harness.emitted do
+            local triangle = harness.emitted[k]
+            local x1, y1 = triangle[1] / UI_SCALE, triangle[2] / UI_SCALE
+            local x2, y2 = triangle[3] / UI_SCALE, triangle[4] / UI_SCALE
+            local x3, y3 = triangle[5] / UI_SCALE, triangle[6] / UI_SCALE
 
-    --- What clipping a world triangle to the radar draws, in the given colour.
-    function harness.clipped(points, player, range, is_circle, color)
-        local scale = PROJECTION_RADIUS / range
-        local projected = {}
-        local saved = harness.emitted
-        local expected = {}
-
-        for v = 1, 5, 2 do
-            local dx, dy = points[v] - player.x, points[v + 1] - player.y
-
-            projected[#projected + 1] = (dx * forward.y - dy * forward.x) * scale
-            projected[#projected + 1] = -(dx * forward.x + dy * forward.y) * scale
+            area = area + math.abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)) * 0.5
         end
 
-        harness.emitted = expected
-        harness.clip_and_emit({}, LAYER, { color[1], color[2], color[3], color[4], frame = harness.frame },
-            is_circle, PROJECTION_RADIUS, PROJECTION_RADIUS * PROJECTION_RADIUS, UI_SCALE, CENTER_X, CENTER_Y,
-            projected[1], projected[2], projected[3], projected[4], projected[5], projected[6])
-        harness.emitted = saved
-
-        return expected
+        return harness.emitted, area / (PROJECTION_RADIUS / RADAR_RANGE) ^ 2
     end
 
     return harness
 end
 
-local function same_color(color, expected)
-    return color[1] == expected[1] and color[2] == expected[2] and color[3] == expected[3] and color[4] == expected[4]
-end
+--- How many of the emitted triangles carry a colour.
+local function count_color(emitted, color)
+    local count = 0
 
-local function assert_same_triangles(expected, actual, first, label)
-    for i = 1, #expected do
-        local got = actual[first + i - 1]
+    for k = 1, #emitted do
+        local got = emitted[k][8]
 
-        assert_true(got ~= nil, label .. ": triangle " .. i .. " is missing")
-
-        for j = 1, 7 do
-            if math.abs(expected[i][j] - got[j]) > 1e-6 then
-                error(string.format("%s: triangle %d field %d: expected %.6f, got %.6f", label, i, j, expected[i][j],
-                    got[j]), 2)
-            end
+        if got[1] == color[1] and got[2] == color[2] and got[3] == color[3] and got[4] == color[4] then
+            count = count + 1
         end
-
-        assert_true(same_color(got[8], expected[i][8]), label .. ": triangle " .. i .. " has another colour")
     end
+
+    return count
 end
 
-local function world_points(geometry, i)
-    return { geometry.ax[i], geometry.ay[i], geometry.bx[i], geometry.by[i], geometry.cx[i], geometry.cy[i] }
-end
-
---- Three small floors around the player: two triangles below, two on the player's floor, two above.
--- All six lie in one 16 m cell, so the renderer visits them in this order.
-local function banded_triangles()
-    return {
-        { 2, 2, -5, 4, 2, -5, 2, 4, -5 },
-        { 6, 2, -5, 8, 2, -5, 6, 4, -5 },
-        { 2, 6, 0, 4, 6, 0, 2, 8, 0 },
-        { 6, 6, 0, 8, 6, 0, 6, 8, 0 },
-        { 2, 10, 5, 4, 10, 5, 2, 12, 5 },
-        { 6, 10, 5, 8, 10, 5, 6, 12, 5 },
-    }
-end
-
-test("without floor in gas the draw is the one of a radar without the feature", function()
-    local player = { x = 0.5, y = -0.25, z = 0 }
-
-    for _, style in ipairs({ "circle", "square" }) do
-        local plain = new_renderer(new_geometry(banded_triangles()), { style = style, cover = false })
-        local hooked = new_renderer(new_geometry(banded_triangles()), { style = style })
-        local expected = plain.draw(1, player, 25)
-        local actual = hooked.draw(1, player, 25)
-
-        assert_equal(6, #expected, style .. ": the floor was not drawn")
-        assert_equal(#expected, #actual, style .. ": triangle count without a cover")
-
-        for i = 1, #expected do
-            for j = 1, 7 do
-                assert_equal(expected[i][j], actual[i][j], style .. ": triangle " .. i .. " field " .. j)
-            end
-
-            assert_true(same_color(actual[i][8], expected[i][8]), style .. ": triangle " .. i .. " colour")
-        end
-
-        assert_equal(1, hooked.cover_calls, style .. ": the cover was not asked once per draw")
-        assert_equal(6, hooked.draw_geometry_triangles, style .. ": the triangle count")
-    end
-end)
-
-test("each band's covered floor is tinted after its fill and before the next band", function()
+test("the zones reach every radar style as the area of their cells, in the Pox Gas colour", function()
+    local warning = new_fog({ id = 1, volume = box_volume(-8, -6, -2, -1, 0, 2, function(x, y)
+        return x + y <= -5
+    end) })
+    local active = new_fog({ id = 2, volume = box_volume(2, 1, 9, 6, 0, 2) })
+    local harness = new_harness({ fogs = { warning, active } })
+    local renderer = new_renderer(harness.mod)
     local player = { x = 0, y = 0, z = 0 }
+    local faint = { math.floor(POX_GAS_COLOR[1] * FAINT_OPACITY + 0.5), POX_GAS_COLOR[2], POX_GAS_COLOR[3],
+        POX_GAS_COLOR[4] }
+
+    assert_equal(false, renderer.renderer.is_active(), "the layer is active before a scan")
+    warn(warning)
+    activate(active)
+    harness.settle(1)
+    assert_equal(true, renderer.renderer.is_active(), "the layer is not active with a gas zone")
+
+    local zones = harness.zones()
+    local warning_cells = select(2, zone_cells(zones[1]))
+    local active_cells = select(2, zone_cells(zones[2]))
+
+    assert_equal(35, active_cells, "cells of the active zone")
+    assert_true(warning_cells > 0, "the warning zone holds no cell")
 
     for _, style in ipairs({ "circle", "square", "auspex" }) do
-        local harness = new_renderer(new_geometry(banded_triangles()), { style = style })
-        local geometry = harness.geometry
+        local emitted, area = renderer.draw(1, player, style)
 
-        harness.cover = { [1] = true, [3] = true, [5] = true, [6] = true }
-        harness.cover_revision = 1
-
-        local emitted = harness.draw(1, player, 25)
-        local is_circle = style == "circle"
-        local order = {
-            { 1, BELOW_COLOR }, { 2, BELOW_COLOR }, { 1, GAS_COLOR },
-            { 3, CURRENT_COLOR }, { 4, CURRENT_COLOR }, { 3, GAS_COLOR },
-            { 5, ABOVE_COLOR }, { 6, ABOVE_COLOR }, { 5, GAS_COLOR }, { 6, GAS_COLOR },
-        }
-
-        assert_equal(#order, #emitted, style .. ": triangles drawn")
-
-        for k = 1, #order do
-            local expected = harness.clipped(world_points(geometry, order[k][1]), player, 25, is_circle, order[k][2])
-
-            assert_equal(1, #expected, style .. ": a test triangle was clipped")
-            assert_same_triangles(expected, emitted, k, style .. " draw " .. k)
-            assert_equal(LAYER, emitted[k][7], style .. ": draw " .. k .. " left the geometry layer")
-        end
-
-        assert_equal(10, harness.draw_geometry_triangles, style .. ": the triangle count with the tint")
-    end
-end)
-
-test("a cut triangle draws only its inside pieces, clipped to the radar like the floor", function()
-    local player = { x = 0, y = 0, z = 0 }
-
-    for _, style in ipairs({ "circle", "square" }) do
-        -- One triangle well inside the radar, and one large triangle crossing its edge, both in
-        -- one 16 m cell so the renderer visits them in this order.
-        local harness = new_renderer(new_geometry({
-            { 2, 2, 0, 6, 2, 0, 2, 6, 0 },
-            { 4, 8, 0, 30, 8, 0, 4, 20, 0 },
-        }), { style = style })
-        local is_circle = style == "circle"
-        local inside_piece = { 2, 2, 4, 2, 2, 4 }
-        local crossing_pieces = { 4, 8, 30, 8, 4, 14, 30, 8, 17, 14, 4, 14 }
-
-        harness.cover = {
-            [1] = { n = 6, inside_piece[1], inside_piece[2], inside_piece[3], inside_piece[4], inside_piece[5],
-                inside_piece[6] },
-            [2] = { n = 12, 4, 8, 30, 8, 4, 14, 30, 8, 17, 14, 4, 14 },
-        }
-        harness.cover_revision = 1
-
-        local emitted = harness.draw(1, player, 25)
-        local expected = {}
-
-        for _, points in ipairs({
-            world_points(harness.geometry, 1),
-            world_points(harness.geometry, 2),
-        }) do
-            for _, triangle in ipairs(harness.clipped(points, player, 25, is_circle, CURRENT_COLOR)) do
-                expected[#expected + 1] = triangle
-            end
-        end
-
-        local fills = #expected
-
-        for _, points in ipairs({
-            inside_piece,
-            { crossing_pieces[1], crossing_pieces[2], crossing_pieces[3], crossing_pieces[4], crossing_pieces[5],
-                crossing_pieces[6] },
-            { crossing_pieces[7], crossing_pieces[8], crossing_pieces[9], crossing_pieces[10], crossing_pieces[11],
-                crossing_pieces[12] },
-        }) do
-            for _, triangle in ipairs(harness.clipped(points, player, 25, is_circle, GAS_COLOR)) do
-                expected[#expected + 1] = triangle
-            end
-        end
-
-        assert_true(#expected > fills + 3, style .. ": the crossing pieces were not clipped")
-        assert_equal(#expected, #emitted, style .. ": triangles drawn")
-        assert_same_triangles(expected, emitted, 1, style)
-
-        -- Nothing of the tint leaves the radar shape.
-        for k = fills + 1, #emitted do
-            for v = 1, 5, 2 do
-                local x = emitted[k][v] / UI_SCALE - CENTER_X
-                local y = emitted[k][v + 1] / UI_SCALE - CENTER_Y
-
-                if is_circle then
-                    assert_true(x * x + y * y <= PROJECTION_RADIUS * PROJECTION_RADIUS + 1e-6,
-                        style .. ": the tint leaves the circle")
-                else
-                    assert_true(math.abs(x) <= PROJECTION_RADIUS + 1e-6 and math.abs(y) <= PROJECTION_RADIUS + 1e-6,
-                        style .. ": the tint leaves the square")
-                end
-            end
-        end
-    end
-end)
-
-test("a hidden band hides its tint, a clear tint draws nothing, and the tint follows its colour setting", function()
-    local player = { x = 0, y = 0, z = 0 }
-    local cover = { [1] = true, [3] = true, [5] = true }
-    local hidden = new_renderer(new_geometry(banded_triangles()), {
-        colors = { radar_navmesh_below = { 0, 120, 98, 76 } },
-    })
-
-    hidden.cover = cover
-    hidden.cover_revision = 1
-
-    local emitted = hidden.draw(1, player, 25)
-    local tints = 0
-
-    for k = 1, #emitted do
-        assert_true(not same_color(emitted[k][8], BELOW_COLOR), "a hidden band was drawn")
-
-        if same_color(emitted[k][8], GAS_COLOR) then
-            tints = tints + 1
-        end
-    end
-
-    assert_equal(2, tints, "the tint of the hidden band was drawn, or another band's was not")
-
-    local clear = new_renderer(new_geometry(banded_triangles()), {
-        colors = { radar_navmesh_pox_gas = { 0, 130, 220, 40 } },
-    })
-
-    clear.cover = cover
-    clear.cover_revision = 1
-    assert_equal(6, #clear.draw(1, player, 25), "a tint with no opacity was drawn")
-
-    local custom_color = { 200, 1, 2, 3 }
-    local custom = new_renderer(new_geometry(banded_triangles()), {
-        colors = { radar_navmesh_pox_gas = custom_color },
-    })
-
-    custom.cover = cover
-    custom.cover_revision = 1
-    emitted = custom.draw(1, player, 25)
-    tints = 0
-
-    for k = 1, #emitted do
-        if same_color(emitted[k][8], custom_color) then
-            tints = tints + 1
-        end
-    end
-
-    assert_equal(3, tints, "the tint does not use its configured colour")
-end)
-
-test("the tint follows the cover's revision and the selection, with a colour made in each frame", function()
-    local player = { x = 0, y = 0, z = 0 }
-    local harness = new_renderer(new_geometry(banded_triangles()))
-
-    local function tints(emitted)
-        local count = 0
+        assert_equal((zones[1].rect_count + zones[2].rect_count) * 2, #emitted, style .. ": triangles")
+        assert_equal(zones[1].rect_count * 2, count_color(emitted, faint), style .. ": faint triangles")
+        assert_equal(zones[2].rect_count * 2, count_color(emitted, POX_GAS_COLOR), style .. ": full triangles")
+        assert_near(warning_cells + active_cells, area, 1e-6, style .. ": the drawn area in square metres")
 
         for k = 1, #emitted do
-            if same_color(emitted[k][8], GAS_COLOR) then
-                count = count + 1
-            end
+            assert_equal(102, emitted[k][7], style .. ": the layer of triangle " .. k)
         end
-
-        return count
     end
 
-    assert_equal(0, tints(harness.draw(1, player, 25)), "a tint without a cover")
+    -- A floor up the active zone turns faint as well, and beyond the floor range nothing is drawn.
+    local emitted = renderer.draw(2, { x = 0, y = 0, z = 5 }, "circle")
 
-    -- The gas starts: a cover arrives and is drawn in the same frame, without a new selection.
-    harness.cover = { [3] = true }
-    harness.cover_revision = 4
+    assert_equal(#emitted, count_color(emitted, faint), "triangles in the faint look a floor up")
+    assert_equal((zones[1].rect_count + zones[2].rect_count) * 2, #emitted, "triangles a floor up")
+    assert_equal(0, #renderer.draw(3, { x = 0, y = 0, z = 20 }, "circle"), "triangles beyond the floor range")
 
-    local selections = harness.selections
+    -- Far from the zones the radar's edge cuts them off.
+    local _, cut = renderer.draw(4, { x = 30, y = 0, z = 0 }, "circle")
 
-    assert_equal(1, tints(harness.draw(1.02, player, 25)), "the cover's first frame")
-    assert_equal(selections, harness.selections, "a new cover selected the floor again")
+    assert_true(cut > 0 and cut < active_cells, "the radar's edge did not cut the active zone")
 
-    -- A second cloud starts; the same table comes back with a new revision.
-    harness.cover[4] = true
-    assert_equal(1, tints(harness.draw(1.04, player, 25)), "the covered list was rebuilt without a new revision")
-    harness.cover_revision = 5
-    assert_equal(2, tints(harness.draw(1.06, player, 25)), "a new revision did not reach the tint")
+    -- The zone colour setting is the one the navmesh tint had.
+    local tinted = new_renderer(harness.mod, { radar_navmesh_pox_gas = { 200, 1, 2, 3 } })
+    local recoloured = tinted.draw(1, player, "circle")
 
-    -- Every frame draws with a colour of its own; the fake GUI refuses one from another frame.
-    for frame = 1, 5 do
-        assert_equal(2, tints(harness.draw(1.06 + frame * 0.016, player, 25)), "a later frame")
-    end
+    assert_equal(zones[2].rect_count * 2, count_color(recoloured, { 200, 1, 2, 3 }), "triangles in the set colour")
+    assert_equal(zones[1].rect_count * 2, count_color(recoloured, { 80, 1, 2, 3 }), "faint triangles in the set colour")
 
-    -- Walking on selects again, and covered floor that comes into range is tinted at once.
-    local far_geometry = new_geometry({
-        { 2, -6, 0, 4, -6, 0, 2, -4, 0 },
-        { 62, -6, 0, 64, -6, 0, 62, -4, 0 },
-    })
-    local walking = new_renderer(far_geometry)
-
-    local arrived = { x = 50, y = 0, z = 0 }
-
-    walking.cover = { [1] = true, [2] = true }
-    walking.cover_revision = 1
-    assert_equal(1, tints(walking.draw(1, player, 25)), "covered floor beyond the radar was tinted")
-
-    local emitted = walking.draw(2, arrived, 25)
-
-    assert_equal(1, tints(emitted), "covered floor that came into range")
-    assert_same_triangles(walking.clipped(world_points(far_geometry, 2), arrived, 25, true, GAS_COLOR), emitted, 2,
-        "the tint of the floor that came into range")
-
-    -- The gas ends.
-    walking.cover = nil
-    assert_equal(0, tints(walking.draw(2.02, arrived, 25)), "the tint outlived its cover")
+    switch_off(warning)
+    switch_off(active)
+    harness.scan(5)
+    assert_equal(false, renderer.renderer.is_active(), "the layer is active after the gas ended")
+    assert_equal(0, #renderer.draw(5, player, "circle"), "triangles after the gas ended")
 end)
 
 -- ------------------------------------------------------------------------------------------
--- Module and renderer together
+-- The indicator
 -- ------------------------------------------------------------------------------------------
 
-test("the module's cover reaches the radar as tint over the gassed floor only", function()
-    local rect = { x0 = -6.4, y0 = -3.3, x1 = 5.7, y1 = 8.2 }
-    local fog = new_fog({ volume = gas_volume(rect) })
-    local harness = new_harness({ fogs = { fog }, triangles = grid_floor(-12, -12, 12, 12, 1, 0) })
-    local renderer = new_renderer(harness.geometry, { cover = false })
-    local player = { x = 0, y = 0, z = 0 }
-    local scale = PROJECTION_RADIUS / 25
+local PLATE_MATERIAL = "content/ui/materials/hud/interactions/frames/point_of_interest_back"
+local FRAME_MATERIAL = "content/ui/materials/hud/interactions/frames/point_of_interest_top"
+local CORAL_MATERIAL = "content/ui/materials/icons/circumstances/nurgle_manifestation_01"
+local INDICATOR_LAYER = 230
+local BORDER_GAP = 6
+local LEGEND_GAP = 4
 
-    function renderer.mod:get_pox_gas_floor_cover(geometry)
-        return harness.mod:get_pox_gas_floor_cover(geometry)
-    end
+local SAFE_COLOR = { 255, 223, 229, 207 }
+local POTENTIAL_COLOR = { 255, 255, 205, 0 }
+local IMMINENT_COLOR = { 255, 255, 40, 30 }
+local ACTIVE_COLOR = { 255, 130, 220, 40 }
+local DARK_PLATE_COLOR = { 170, 0, 0, 0 }
+local DARK_CORAL_COLOR = { 255, 16, 18, 20 }
 
-    local function tint_area(emitted)
-        local area = 0
-
-        for k = 1, #emitted do
-            if same_color(emitted[k][8], GAS_COLOR) then
-                local points = {}
-
-                for v = 1, 5, 2 do
-                    points[#points + 1] = (emitted[k][v] / UI_SCALE - CENTER_X) / scale
-                    points[#points + 1] = -(emitted[k][v + 1] / UI_SCALE - CENTER_Y) / scale
-
-                    assert_true(points[#points - 1] >= rect.x0 - 0.1 and points[#points - 1] <= rect.x1 + 0.1
-                        and points[#points] >= rect.y0 - 0.1 and points[#points] <= rect.y1 + 0.1,
-                        "tint outside the gas")
-                end
-
-                area = area + polygon_area(points)
-            end
-        end
-
-        return area
-    end
-
-    harness.scan(1)
-    assert_equal(0, tint_area(renderer.draw(1, player, 25)), "tint without gas")
-
-    -- The warning builds the footprint over the next draws without tinting anything.
-    fog.fog._low_gas_created = true
-    harness.scan(2)
-
-    for frame = 1, 40 do
-        assert_equal(0, tint_area(renderer.draw(2 + frame * 0.016, player, 25)), "tint during the warning")
-    end
-
-    fog.fog._low_gas_created = nil
-    fog.fog._volume_enabled = true
-    harness.scan(10.5)
-    assert_near((rect.x1 - rect.x0) * (rect.y1 - rect.y0), tint_area(renderer.draw(10.5, player, 25)), 1.5,
-        "the tinted area when the gas starts")
-
-    fog.fog._volume_enabled = false
-    harness.scan(30)
-    assert_equal(0, tint_area(renderer.draw(30, player, 25)), "tint after the gas was switched off")
-end)
-
--- ------------------------------------------------------------------------------------------
--- The coral marker
--- ------------------------------------------------------------------------------------------
-
-local DEFINITIONS_PATH = "Radar/scripts/mods/Radar/Radar_enemy_definitions.lua"
-local HUD_PATH = "Radar/scripts/mods/Radar/ui/Radar_hud_element.lua"
-local CORAL_ICON = "content/ui/materials/icons/circumstances/nurgle_manifestation_01"
-local FRAME_ICON = "content/ui/materials/hud/interactions/frames/point_of_interest_top"
-local PLATE_ICON = "content/ui/materials/hud/interactions/frames/point_of_interest_back"
-
-local function clone(value)
-    if type(value) ~= "table" then
-        return value
-    end
-
-    local copy = {}
-
-    for key, field in pairs(value) do
-        copy[key] = clone(field)
-    end
-
-    return copy
+local function color_text(color)
+    return table.concat(color, ",")
 end
 
-local function named_upvalue(fn, expected_name)
-    for index = 1, 255 do
-        local name, value = debug.getupvalue(fn, index)
+--- Loads a fresh indicator against a recording UI renderer.
+-- `state`, `remaining` and `duration` are what the Pox Gas module answers; `resolution` is the
+-- game's resolution table. The chunk's `math.sin` is counted, as one call per placement tried.
+-- ?tab: options `settings`, `colors` (colour by setting prefix), `resolution`, `color_method`
+-- (false for a mod without colour settings), `state_method` (false for a mod without the Pox Gas
+-- module) and `plain` (a UI renderer that records nothing)
+local function new_indicator(options)
+    options = options or {}
 
-        if name == nil then
-            error("missing upvalue `" .. expected_name .. "`", 2)
-        elseif name == expected_name then
-            return value
-        end
-    end
-end
-
---- Layer the fake radar starts on, and the highest layer above it that the frame and the map
--- geometry draw on (the frame renderer goes four above the +1 it is handed, the Strikemap lines
--- two above the map's +2).
-local RADAR_LAYER = 200
-local MAP_TOP_LAYER = RADAR_LAYER + 5
-local CENTRE_DOT = "centre dot"
-
---- Loads the real enemy definitions, with the colour runtime they install, and the real HUD
--- element and marker widgets against a fake UI stack. Returns the HUD's `_target_visual` and draw
--- cache builder, the definitions' shared environment, and `draw`, which runs one radar frame
--- through the real marker loop and returns, per target, every layer its marker was drawn on
--- (brackets, widget layers and facing chevron; the centre dot under `CENTRE_DOT`).
-local function load_hud(settings)
+    local calls = { get = 0, angle = 0, state = 0, sin = 0, textures = 0 }
+    local harness = {
+        settings = options.settings or {},
+        colors = options.colors or {},
+        calls = calls,
+        draws = {},
+        lines = {},
+        color_asked = {},
+        state = SAFE,
+        remaining = 0,
+        duration = WARNING_DURATION,
+        resolution = options.resolution or { width = 1920, height = 1080, inverse_scale = 1 },
+        ui_renderer = { render_settings = {} },
+    }
     local mod = {}
-    local env
-    local layers_by_target = nil
-    local current_layers = nil
-    local pending_bracket_layer = nil
-
-    local function record(layer)
-        if current_layers ~= nil then
-            current_layers[#current_layers + 1] = layer
-        end
-    end
-
-    local function noop()
-    end
 
     function mod:get(setting_id)
-        return settings[setting_id]
-    end
+        calls.get = calls.get + 1
 
-    function mod:set(setting_id, value)
-        settings[setting_id] = value
-    end
-
-    function mod:localize(key)
-        return tostring(key)
-    end
-
-    function mod:info() end
-    function mod:error() end
-    function mod:notify() end
-    function mod:hook() end
-    function mod:hook_safe() end
-
-    -- What the marker loop asks of the tracking module. Every marker lands on the radar's centre.
-    function mod:get_radar_size()
-        return 300
-    end
-
-    function mod:get_radar_range()
-        return 25
-    end
-
-    function mod:get_radar_origin()
-        return 0, 0, RADAR_LAYER, 150
-    end
-
-    function mod:get_max_radar_markers()
-        return 200
-    end
-
-    function mod:radar_projection_forward()
-        return nil, nil
-    end
-
-    function mod:project_target_to_radar()
-        return 0, 0
-    end
-
-    function mod:project_heading_to_radar(_, _, heading_x, heading_y)
-        return heading_x, heading_y
-    end
-
-    function mod:io_dofile(path)
-        local chunk = assert(loadfile(path .. ".lua"))
-
-        setfenv(chunk, env)
-
-        return chunk()
-    end
-
-    local UIWidget = {}
-
-    function UIWidget.create_definition(passes, scenegraph_id)
-        local definition = { passes = passes, content = {}, style = {}, scenegraph_id = scenegraph_id }
-
-        for i = 1, #passes do
-            local pass = passes[i]
-
-            if pass.value_id then
-                definition.content[pass.value_id] = pass.value
-            end
-
-            if pass.style_id then
-                definition.style[pass.style_id] = pass.style
-            end
+        if setting_id == "pox_gas_indicator_angle" then
+            calls.angle = calls.angle + 1
         end
 
-        return definition
+        return harness.settings[setting_id]
     end
 
-    function UIWidget.init(name, definition)
-        return {
-            name = name,
-            passes = definition.passes,
-            content = clone(definition.content),
-            style = clone(definition.style),
-            scenegraph_id = definition.scenegraph_id,
-            offset = { 0, 0, 0 },
+    function mod:info(message)
+        harness.lines[#harness.lines + 1] = message
+    end
+
+    if options.color_method ~= false then
+        function mod:get_radar_color(prefix, fallback)
+            if not options.plain then
+                harness.color_asked[#harness.color_asked + 1] = prefix .. "=" .. color_text(fallback)
+            end
+
+            return harness.colors[prefix] or fallback
+        end
+    end
+
+    if options.state_method ~= false then
+        function mod:get_pox_gas_indicator()
+            calls.state = calls.state + 1
+
+            return harness.state, harness.remaining, harness.duration
+        end
+    end
+
+    local UIRenderer = {}
+
+    function UIRenderer.draw_texture(ui_renderer, material, position, size, color, ...)
+        calls.textures = calls.textures + 1
+
+        if harness.fail_texture then
+            error(harness.fail_texture)
+        end
+
+        if options.plain then
+            return
+        end
+
+        assert(select("#", ...) == 0, "more than the five arguments of a texture draw")
+        harness.draws[#harness.draws + 1] = {
+            renderer = ui_renderer,
+            material = material,
+            x = position[1],
+            y = position[2],
+            z = position[3],
+            width = size[1],
+            height = size[2],
+            color = color_text(color),
+            flags = ui_renderer.render_settings and ui_renderer.render_settings.material_flags,
         }
     end
 
-    -- The game's widget draw, as far as the layers go: every visible pass draws on its style's layer.
-    function UIWidget.draw(widget)
-        for i = 1, #widget.passes do
-            local pass = widget.passes[i]
-            local style = widget.style[pass.style_id]
-            local visibility_function = pass.visibility_function
+    local env = setmetatable({
+        RESOLUTION_LOOKUP = harness.resolution,
+        get_mod = function(name)
+            assert(name == "Radar", "another mod was asked for")
 
-            if visibility_function == nil or visibility_function(widget.content, style) then
-                record(style.offset[3])
-            end
-        end
-    end
-
-    local modules = {
-        ["scripts/managers/ui/ui_font_settings"] = { body_small = {}, hud_body = {} },
-        ["scripts/managers/ui/ui_fonts"] = {},
-        ["scripts/managers/ui/ui_renderer"] = {
-            script_draw_bitmap = function(_, _, position)
-                record(position[3])
-            end,
-        },
-        ["scripts/managers/ui/ui_scenegraph"] = {
-            world_position = function(scenegraph, id)
-                return scenegraph[id].world_position
-            end,
-        },
-        ["scripts/managers/ui/ui_widget"] = UIWidget,
-        ["scripts/settings/ui/ui_hud_settings"] = {},
-        ["scripts/settings/ui/ui_settings"] = {},
-    }
-
-    env = setmetatable({
-        mod = mod,
-        Pickups = { by_name = {} },
-        get_mod = function()
             return mod
         end,
-        class = function(name)
-            return { __class_name = name }
-        end,
         require = function(name)
-            return assert(modules[name], "unexpected require of " .. name)
+            assert(name == "scripts/managers/ui/ui_renderer", "unexpected require of " .. tostring(name))
+
+            return UIRenderer
         end,
-        table = setmetatable({
-            clone = clone,
-            merge_recursive = function(destination, source)
-                for key, value in pairs(source) do
-                    destination[key] = value
-                end
+        math = setmetatable({
+            sin = function(value)
+                calls.sin = calls.sin + 1
 
-                return destination
+                return math.sin(value)
             end,
-        }, { __index = table }),
-        Color = setmetatable({}, {
-            __call = function(_, a, r, g, b)
-                return { a, r, g, b }
-            end,
-        }),
-        Gui = {
-            scale_vector3 = function(vector, scale)
-                return { vector[1] * scale, vector[2] * scale, vector[3] }
-            end,
-        },
-        Quaternion = {},
-        Vector2 = setmetatable({}, {
-            __call = function(_, x, y)
-                return { x, y, 0 }
-            end,
-        }),
-        Vector3 = setmetatable({}, {
-            __call = function(_, x, y, z)
-                return { x, y, z }
-            end,
-        }),
+        }, { __index = math }),
     }, { __index = _G })
-
-    local definitions = setmetatable({ mod = mod, Pickups = { by_name = {} } }, { __index = env })
-
-    assert(loadfile(DEFINITIONS_PATH))()(definitions)
-
-    local chunk = assert(loadfile(HUD_PATH))
+    local chunk = assert(loadfile(INDICATOR_PATH))
 
     setfenv(chunk, env)
+    harness.indicator = chunk()
+    harness.mod = mod
+    harness.env = env
 
-    local draw_internal = named_upvalue(chunk().draw, "_draw_internal")
-    local apply_marker_widget = named_upvalue(draw_internal, "_apply_marker_widget")
-    local renderer = named_upvalue(draw_internal, "RadarHudRenderer")
+    --- Draws one frame and returns the texture draws it made.
+    function harness.draw(t, x, y, size, style, boxes, box_count)
+        harness.draws = {}
+        harness.indicator.draw(harness.ui_renderer, t, x, y, size, INDICATOR_LAYER, style or "circle", boxes or {},
+            box_count or 0)
 
-    local function replace(name, value)
-        for index = 1, 255 do
-            local upvalue_name = debug.getupvalue(draw_internal, index)
+        return harness.draws
+    end
 
-            if upvalue_name == nil then
-                error("missing upvalue `" .. name .. "`", 2)
-            elseif upvalue_name == name then
-                debug.setupvalue(draw_internal, index, value)
+    --- Draws one frame and returns the indicator's left edge, top edge and size.
+    function harness.place(x, y, size, style, boxes, box_count)
+        local plate = harness.draw(1, x, y, size, style, boxes, box_count)[1]
 
+        return plate.x, plate.y, plate.width
+    end
+
+    --- Changes the angle setting and draws until the indicator has read it.
+    function harness.set_angle(angle)
+        local before = calls.angle
+
+        harness.settings.pox_gas_indicator_angle = angle
+
+        for _ = 1, 40 do
+            if calls.angle > before then
                 return
+            end
+
+            harness.draw(1, 0, 0, 300)
+        end
+
+        error("the angle setting was never read again", 2)
+    end
+
+    return harness
+end
+
+--- Distance from a point to a segment.
+local function segment_distance(px, py, ax, ay, bx, by)
+    local dx, dy = bx - ax, by - ay
+    local length_sq = dx * dx + dy * dy
+    local f = length_sq > 0 and ((px - ax) * dx + (py - ay) * dy) / length_sq or 0
+
+    f = math.max(0, math.min(1, f))
+
+    local qx, qy = ax + dx * f - px, ay + dy * f - py
+
+    return math.sqrt(qx * qx + qy * qy)
+end
+
+--- Whether two convex polygons, flat lists of corners, overlap; no edge of either separates them.
+local function polygons_overlap(a, b)
+    for pass = 1, 2 do
+        local polygon = pass == 1 and a or b
+        local n = #polygon / 2
+
+        for i = 1, n do
+            local j = i % n + 1
+            local nx = polygon[j * 2] - polygon[i * 2]
+            local ny = polygon[i * 2 - 1] - polygon[j * 2 - 1]
+            local min_a, max_a = math.huge, -math.huge
+            local min_b, max_b = math.huge, -math.huge
+
+            for k = 1, #a / 2 do
+                local d = a[k * 2 - 1] * nx + a[k * 2] * ny
+
+                min_a, max_a = math.min(min_a, d), math.max(max_a, d)
+            end
+
+            for k = 1, #b / 2 do
+                local d = b[k * 2 - 1] * nx + b[k * 2] * ny
+
+                min_b, max_b = math.min(min_b, d), math.max(max_b, d)
+            end
+
+            if max_a <= min_b or max_b <= min_a then
+                return false
             end
         end
     end
 
-    -- The marker loop keeps the real visuals, widget styling and widget draw. Only what needs the
-    -- engine is replaced: the frame, the map geometry, texts and overlays draw nothing, and the
-    -- brackets and the chevron record the layer they are handed.
-    replace("RadarHudRenderer", setmetatable({
-        draw_radar_frame = noop,
-        draw_radar_frame_background = noop,
-        draw_radar_frame_foreground = noop,
-        draw_box = noop,
-        begin_facing_outline = noop,
-        add_facing_outline_box = noop,
-        add_facing_outline_frame = noop,
-        draw_marker_brackets = function(_, _, _, layer)
-            pending_bracket_layer = layer
-        end,
-        draw_marker_facing_chevron = function(_, _, _, layer)
-            record(layer)
-        end,
-    }, { __index = renderer }))
-    replace("RadarStrikemapGeometry", {
-        is_active = function()
-            return false
-        end,
-    })
-    replace("RadarNavmesh", {
-        is_active = function()
-            return false
-        end,
-    })
-    replace("_draw_marker_value_text", noop)
-    replace("_draw_overview_scale_overlay", noop)
-    replace("_draw_screen_highlights", noop)
-    replace("_apply_marker_widget", function(widget, visual, x, y, z, target, ...)
-        current_layers = {}
-        layers_by_target[target or CENTRE_DOT] = current_layers
+    return true
+end
 
-        if target ~= nil and pending_bracket_layer ~= nil then
-            record(pending_bracket_layer)
-        end
-
-        pending_bracket_layer = nil
-
-        return apply_marker_widget(widget, visual, x, y, z, target, ...)
-    end)
-
-    local element = {}
-    local ui_renderer = {
-        scale = 1,
-        render_settings = {},
-        ui_scenegraph = { screen = { world_position = { 0, 0, 0 } } },
-    }
-
-    local function draw(targets, t)
-        layers_by_target = {}
-        current_layers = nil
-        pending_bracket_layer = nil
-        draw_internal(element, ui_renderer, { player_position = { x = 0, y = 0, z = 0 }, targets = targets }, t, nil)
-        current_layers = nil
-
-        return layers_by_target
+--- Distance between two convex polygons; zero when they overlap.
+local function polygon_distance(a, b)
+    if polygons_overlap(a, b) then
+        return 0
     end
 
-    return {
-        mod = mod,
-        definitions = definitions,
-        draw = draw,
-        target_visual = named_upvalue(draw_internal, "_target_visual"),
-        build_draw_cache = named_upvalue(draw_internal, "_build_draw_cache"),
-        target_marker_sizes = named_upvalue(draw_internal, "_target_marker_sizes"),
-    }
+    local best = math.huge
+
+    for pass = 1, 2 do
+        local from, to = a, b
+
+        if pass == 2 then
+            from, to = b, a
+        end
+
+        local n = #to / 2
+
+        for i = 1, #from / 2 do
+            for k = 1, n do
+                local l = k % n + 1
+
+                best = math.min(best, segment_distance(from[i * 2 - 1], from[i * 2], to[k * 2 - 1], to[k * 2],
+                    to[l * 2 - 1], to[l * 2]))
+            end
+        end
+    end
+
+    return best
 end
 
-local function coral_target(kind)
-    return {
-        kind = kind,
-        unit = "pox_gas_coral:1",
-        source = "pox_gas",
-        position = { x = 3, y = 4, z = 0 },
-        distance_sq = 25,
-        distance_sq_3d = 144,
-        render_layer = 0,
-    }
+local function box_polygon(x0, y0, x1, y1)
+    return { x0, y0, x1, y0, x1, y1, x0, y1 }
 end
 
-local function same_channels(expected, color)
-    return type(color) == "table" and color[1] == expected[1] and color[2] == expected[2] and color[3] == expected[3]
-        and color[4] == expected[4]
+--- The diamond the indicator's frame fills in its square.
+local function diamond_polygon(left, top, size)
+    local half = size * 0.5
+    local cx, cy = left + half, top + half
+
+    return { cx, cy - half, cx + half, cy, cx, cy + half, cx - half, cy }
 end
 
-test("a coral's marker tells its phase by shape: plain, hollow frame, filled plate", function()
-    local settings = {}
-    local hud = load_hud(settings)
-    local draw_cache = hud.build_draw_cache(10)
-    local plain_color = { 255, 150, 190, 60 }
-    local warning_color = { 255, 255, 190, 40 }
-    local active_color = { 255, 130, 220, 40 }
+--- Distance between the indicator's diamond and the radar outline; zero or less when they overlap.
+local function radar_gap(left, top, indicator_size, x, y, size, style)
+    local diamond = diamond_polygon(left, top, indicator_size)
 
-    local plain = clone(hud.target_visual(coral_target(CORAL_KIND), draw_cache))
+    if style ~= "circle" then
+        return polygon_distance(diamond, box_polygon(x, y, x + size, y + size))
+    end
 
-    assert_equal(CORAL_ICON, plain.icon, "a plain coral's icon")
-    assert_true(same_channels(plain_color, plain.color), "a plain coral's colour")
-    assert_nil(plain.plate_icon, "a plain coral has a backplate")
-    assert_nil(plain.overlay_icon, "a plain coral has a frame")
-    assert_nil(plain.accent_color, "a plain coral has brackets")
-    assert_nil(plain.value_text, "a plain coral has a text in icon only mode")
+    local radius = size * 0.5
+    local cx, cy = x + radius, y + radius
+    local nearest = math.huge
 
-    local warning = clone(hud.target_visual(coral_target(CORAL_WARNING_KIND), draw_cache))
+    for k = 1, 4 do
+        local l = k % 4 + 1
 
-    assert_equal(FRAME_ICON, warning.icon, "a warning coral's frame")
-    assert_equal(PLATE_ICON, warning.plate_icon, "a warning coral's backplate layer")
-    assert_equal(CORAL_ICON, warning.overlay_icon, "a warning coral's icon")
-    assert_true(same_channels(warning_color, warning.color), "a warning coral's frame colour")
-    assert_true(same_channels(warning_color, warning.overlay_color), "a warning coral's icon colour")
-    assert_equal(0, warning.plate_color[1], "a warning coral's backplate is not clear")
+        nearest = math.min(nearest, segment_distance(cx, cy, diamond[k * 2 - 1], diamond[k * 2], diamond[l * 2 - 1],
+            diamond[l * 2]))
+    end
 
-    local active = clone(hud.target_visual(coral_target(CORAL_ACTIVE_KIND), draw_cache))
+    if polygons_overlap(diamond, box_polygon(cx - 1e-6, cy - 1e-6, cx + 1e-6, cy + 1e-6)) then
+        return -radius
+    end
 
-    assert_equal(FRAME_ICON, active.icon, "an active coral's frame")
-    assert_equal(PLATE_ICON, active.plate_icon, "an active coral's backplate")
-    assert_equal(CORAL_ICON, active.overlay_icon, "an active coral's icon")
-    assert_true(same_channels(active_color, active.color), "an active coral's frame colour")
-    assert_true(same_channels(active_color, active.plate_color), "an active coral's backplate colour")
-    assert_true(active.overlay_color[1] == 255 and active.overlay_color[2] < 60 and active.overlay_color[3] < 60
-        and active.overlay_color[4] < 60, "an active coral's icon is not dark on its backplate")
+    return nearest - radius
+end
 
-    -- The framed phases are drawn at the frame's size, a plain coral at an item's.
-    local plain_size = hud.target_marker_sizes(coral_target(CORAL_KIND), plain, draw_cache)
-    local warning_size = hud.target_marker_sizes(coral_target(CORAL_WARNING_KIND), warning, draw_cache)
-    local active_size = hud.target_marker_sizes(coral_target(CORAL_ACTIVE_KIND), active, draw_cache)
+--- Distance between the indicator's square and a legend box; zero when they overlap.
+local function legend_gap(left, top, indicator_size, boxes, b)
+    return polygon_distance(box_polygon(left, top, left + indicator_size, top + indicator_size),
+        box_polygon(boxes[b * 4 - 3], boxes[b * 4 - 2], boxes[b * 4 - 1], boxes[b * 4]))
+end
 
-    assert_true(warning_size > plain_size and active_size == warning_size, "the frame is not larger than a plain coral")
+test("the indicator draws nothing without a state", function()
+    local harness = new_indicator()
 
-    -- Nothing of one phase stays on the shared presentation of another.
-    plain = hud.target_visual(coral_target(CORAL_KIND), draw_cache)
-    assert_nil(plain.plate_icon, "a plain coral took a phase's backplate")
-    assert_true(same_channels(plain_color, plain.color), "a plain coral took a phase's colour")
+    harness.state = nil
+    assert_equal(0, #harness.draw(1, 100, 100, 300), "textures without a state")
+    assert_equal(1, harness.calls.state, "questions to the module")
+    assert_equal(0, harness.calls.get, "a setting was read without a state")
+    assert_equal(0, harness.calls.sin, "a place was looked for without a state")
+
+    -- A frame without a UI renderer asks nothing, and a mod without the module draws nothing.
+    harness.state = SAFE
+    harness.indicator.draw(nil, 1, 100, 100, 300, INDICATOR_LAYER, "circle", {}, 0)
+    assert_equal(1, harness.calls.state, "the module was asked without a UI renderer")
+    assert_equal(0, harness.calls.textures, "textures without a UI renderer")
+
+    local bare = new_indicator({ state_method = false })
+
+    assert_equal(0, #bare.draw(1, 100, 100, 300), "textures of a mod without the Pox Gas module")
 end)
 
-test("the coral dropdown adds the distance, and each phase follows its own colour setting", function()
-    local settings = { show_pox_gas_corals = "icon_distance" }
-    local hud = load_hud(settings)
-    local draw_cache = hud.build_draw_cache(10)
+test("outside the gas the indicator is a white frame and coral on a dark plate", function()
+    local harness = new_indicator()
+    local draws = harness.draw(12.5, 100, 100, 300)
 
-    for _, kind in ipairs({ CORAL_KIND, CORAL_WARNING_KIND, CORAL_ACTIVE_KIND }) do
-        local visual = hud.target_visual(coral_target(kind), draw_cache)
+    assert_equal(3, #draws, "textures of the safe look")
 
-        assert_equal("12 m", visual.value_text, kind .. " distance text")
+    for i, expected in ipairs({
+        { PLATE_MATERIAL, 346, 346, INDICATOR_LAYER, 56, color_text(DARK_PLATE_COLOR) },
+        { FRAME_MATERIAL, 346, 346, INDICATOR_LAYER + 1, 56, color_text(SAFE_COLOR) },
+        { CORAL_MATERIAL, 363, 363, INDICATOR_LAYER + 2, 22, color_text(SAFE_COLOR) },
+    }) do
+        local draw = draws[i]
+
+        assert_equal(table.concat(expected, " "), table.concat({ draw.material, draw.x, draw.y, draw.z, draw.width,
+            draw.color }, " "), "texture " .. i .. " of the safe look")
+        assert_equal(draw.width, draw.height, "texture " .. i .. " is not square")
+        assert_true(draw.renderer == harness.ui_renderer, "texture " .. i .. " went to another renderer")
     end
 
-    settings.hazard_pox_gas_coral_marker_color = { 200, 1, 2, 3 }
-    settings.hazard_pox_gas_coral_warning_marker_color = { 210, 4, 5, 6 }
-    settings.hazard_pox_gas_coral_active_plate_color = { 220, 7, 8, 9 }
-    hud.mod:invalidate_radar_color_cache()
-
-    local plain = clone(hud.target_visual(coral_target(CORAL_KIND), draw_cache))
-    local warning = clone(hud.target_visual(coral_target(CORAL_WARNING_KIND), draw_cache))
-    local active = clone(hud.target_visual(coral_target(CORAL_ACTIVE_KIND), draw_cache))
-
-    assert_true(same_channels({ 200, 1, 2, 3 }, plain.color), "the plain colour setting")
-    assert_true(same_channels({ 210, 4, 5, 6 }, warning.color) and same_channels({ 210, 4, 5, 6 }, warning.overlay_color),
-        "the warning colour setting")
-    assert_equal(0, warning.plate_color[1], "the warning colour reached the clear backplate")
-    assert_true(same_channels({ 220, 7, 8, 9 }, active.color) and same_channels({ 220, 7, 8, 9 }, active.plate_color),
-        "the active colour setting")
-    assert_true(active.overlay_color[2] < 60, "the active colour reached the dark icon")
+    assert_equal("pox_gas_indicator_safe=255,223,229,207", table.concat(harness.color_asked, " "),
+        "the colour setting asked for")
 end)
 
---- A radar target as the collection hands it to the HUD, on the render layer its kind is given.
-local function layered_target(hud, kind, unit, fields)
-    local target = {
-        kind = kind,
-        unit = unit,
-        source = "test",
-        position = { x = 3, y = 4, z = 0 },
-        distance_sq = 25,
-        distance_sq_3d = 144,
-        render_layer = hud.mod:get_target_render_layer(kind),
-    }
+test("inside a zone the plate takes the state's colour and the coral turns dark", function()
+    for _, case in ipairs({
+        { state = POTENTIAL, color = POTENTIAL_COLOR, asked = "pox_gas_indicator_potential=255,255,205,0" },
+        { state = ACTIVE, color = ACTIVE_COLOR, asked = "pox_gas_indicator_active=255,130,220,40" },
+    }) do
+        local harness = new_indicator()
 
-    for key, value in pairs(fields or {}) do
-        target[key] = value
+        harness.state = case.state
+
+        local draws = harness.draw(1, 100, 100, 300)
+        local label = "state " .. case.state
+
+        assert_equal(3, #draws, label .. ": textures")
+        assert_equal(PLATE_MATERIAL .. " " .. color_text(case.color), draws[1].material .. " " .. draws[1].color,
+            label .. ": the plate")
+        assert_equal(FRAME_MATERIAL .. " " .. color_text(case.color), draws[2].material .. " " .. draws[2].color,
+            label .. ": the frame")
+        assert_equal(CORAL_MATERIAL .. " " .. color_text(DARK_CORAL_COLOR), draws[3].material .. " " .. draws[3].color,
+            label .. ": the coral")
+        assert_equal("346 346 230 56", table.concat({ draws[1].x, draws[1].y, draws[1].z, draws[1].width }, " "),
+            label .. ": the plate's place")
+        assert_equal("346 346 231 56", table.concat({ draws[2].x, draws[2].y, draws[2].z, draws[2].width }, " "),
+            label .. ": the frame's place")
+        assert_equal("363 363 232 22", table.concat({ draws[3].x, draws[3].y, draws[3].z, draws[3].width }, " "),
+            label .. ": the coral's place")
+        assert_equal(case.asked, table.concat(harness.color_asked, " "), label .. ": the colour setting asked for")
     end
 
-    return target
+    -- The colours follow their settings, and a mod without colour settings draws the defaults.
+    local colored = new_indicator({ colors = {
+        pox_gas_indicator_safe = { 200, 1, 2, 3 },
+        pox_gas_indicator_potential = { 201, 4, 5, 6 },
+        pox_gas_indicator_imminent = { 202, 7, 8, 9 },
+        pox_gas_indicator_active = { 203, 10, 11, 12 },
+    } })
+
+    assert_equal("200,1,2,3", colored.draw(1, 100, 100, 300)[2].color, "the set safe colour")
+    colored.state = POTENTIAL
+    assert_equal("201,4,5,6", colored.draw(1, 100, 100, 300)[1].color, "the set potential colour")
+    colored.state = IMMINENT
+    colored.remaining = WARNING_DURATION
+    assert_equal("202,7,8,9", colored.draw(1, 100, 100, 300)[1].color, "the set imminent colour")
+    colored.state = ACTIVE
+    assert_equal("203,10,11,12", colored.draw(1, 100, 100, 300)[1].color, "the set active colour")
+
+    local plain = new_indicator({ color_method = false })
+
+    plain.state = ACTIVE
+    assert_equal(color_text(ACTIVE_COLOR), plain.draw(1, 100, 100, 300)[1].color, "the colour without colour settings")
+end)
+
+test("a warning blinks red and yellow, red first and faster towards its end", function()
+    local harness = new_indicator()
+
+    harness.state = IMMINENT
+
+    local function shows_imminent(elapsed)
+        harness.remaining = WARNING_DURATION - elapsed
+
+        local draws = harness.draw(1, 100, 100, 300)
+        local color = draws[1].color
+
+        assert_equal(color, draws[2].color, "the frame's colour is not the plate's")
+        assert_equal(color_text(DARK_CORAL_COLOR), draws[3].color, "the coral of a warning")
+
+        if color == color_text(IMMINENT_COLOR) then
+            return true
+        end
+
+        assert_equal(color_text(POTENTIAL_COLOR), color, "a warning's colour")
+
+        return false
+    end
+
+    --- The times at which a blink starts, from samples a millisecond apart.
+    local function blink_starts(from, to)
+        local starts = {}
+        local previous = false
+
+        for i = 0, math.floor((to - from) * 1000 + 0.5) - 1 do
+            local elapsed = from + i / 1000
+            local shown = shows_imminent(elapsed)
+
+            if shown and not previous then
+                starts[#starts + 1] = elapsed
+            end
+
+            previous = shown
+        end
+
+        return starts
+    end
+
+    local starts = blink_starts(0, WARNING_DURATION)
+
+    assert_equal(17, #starts, "blinks of a warning")
+    assert_equal(0, starts[1], "the first blink starts with the warning, in the imminent colour")
+
+    -- One blink a second at the start and three at the end, rising evenly; blink k starts where
+    -- t + t * t / 8.5 = k.
+    local before = math.huge
+
+    for k = 1, 16 do
+        local expected = (math.sqrt(1 + 4 * k / WARNING_DURATION) - 1) * WARNING_DURATION * 0.5
+        local period = starts[k + 1] - starts[k]
+
+        assert_near(expected, starts[k + 1], 0.0011, "the start of blink " .. k + 1)
+        assert_true(period < before, "blink " .. k .. " is not shorter than the one before")
+        before = period
+    end
+
+    assert_near(0.904, starts[2] - starts[1], 0.002, "the first blink's length")
+    assert_near(0.347, starts[17] - starts[16], 0.002, "the length of the last blink but one")
+    assert_true(WARNING_DURATION - starts[17] < starts[17] - starts[16], "the last blink is not the shortest")
+
+    -- A client's count can run out before the gas starts; the last rate is kept without a jump.
+    local late = blink_starts(WARNING_DURATION - 0.0005, WARNING_DURATION + 2.9995)
+
+    assert_equal(9, #late, "blinks in three seconds past the end")
+
+    for k = 1, 9 do
+        assert_near(WARNING_DURATION + (k - 1) / 3, late[k], 0.0011, "the start of blink " .. k .. " past the end")
+    end
+
+    -- A count above the game's warning time shows the start of the warning, without a blink.
+    for tenths = 1, 60 do
+        assert_equal(true, shows_imminent(-tenths / 10), "the colour " .. tenths / 10 .. " s before the count starts")
+    end
+end)
+
+test("the indicator's size follows the radar size, even and within its limits", function()
+    local harness = new_indicator()
+
+    for _, case in ipairs({
+        { radar = 100, size = 36, coral = 14 },
+        { radar = 180, size = 36, coral = 14 },
+        { radar = 200, size = 40, coral = 16 },
+        { radar = 233, size = 46, coral = 18 },
+        { radar = 250, size = 50, coral = 20 },
+        { radar = 280, size = 56, coral = 22 },
+        { radar = 300, size = 56, coral = 22 },
+        { radar = 1200, size = 56, coral = 22 },
+    }) do
+        local draws = harness.draw(1, 400, 300, case.radar)
+        local label = "radar size " .. case.radar
+
+        assert_equal(case.size, draws[1].width, label .. ": the plate's size")
+        assert_equal(case.size, draws[2].width, label .. ": the frame's size")
+        assert_equal(case.coral, draws[3].width, label .. ": the coral's size")
+        assert_equal(draws[1].x + (case.size - case.coral) * 0.5, draws[3].x, label .. ": the coral is not centred")
+        assert_equal(draws[1].y + (case.size - case.coral) * 0.5, draws[3].y, label .. ": the coral is not centred")
+    end
+
+    for radar = 100, 320 do
+        local size = select(3, harness.place(400, 300, radar))
+
+        assert_true(size % 2 == 0 and size >= 36 and size <= 56, "radar size " .. radar .. " gave the size " .. size)
+    end
+end)
+
+test("the indicator sits just outside the border at its angle, clockwise from the top", function()
+    -- A radar of 300 pixels with its centre at 550, 450; the indicator is 56 pixels wide.
+    for _, case in ipairs({
+        { style = "circle", angle = 0, left = 522, top = 238 },
+        { style = "circle", angle = 45, left = 646, top = 298 },
+        { style = "circle", angle = 90, left = 706, top = 422 },
+        { style = "circle", angle = 135, left = 646, top = 546 },
+        { style = "circle", angle = 180, left = 522, top = 606 },
+        { style = "circle", angle = 225, left = 398, top = 546 },
+        { style = "circle", angle = 270, left = 338, top = 422 },
+        { style = "circle", angle = 315, left = 398, top = 298 },
+        { style = "square", angle = 0, left = 522, top = 238 },
+        { style = "square", angle = 45, left = 690, top = 254 },
+        { style = "square", angle = 90, left = 706, top = 422 },
+        { style = "square", angle = 135, left = 690, top = 590 },
+        { style = "square", angle = 180, left = 522, top = 606 },
+        { style = "square", angle = 225, left = 354, top = 590 },
+        { style = "square", angle = 270, left = 338, top = 422 },
+        { style = "square", angle = 315, left = 354, top = 254 },
+        { style = "auspex", angle = 135, left = 690, top = 590 },
+        { style = "auspex", angle = 270, left = 338, top = 422 },
+    }) do
+        local harness = new_indicator({ settings = { pox_gas_indicator_angle = case.angle } })
+        local left, top, size = harness.place(400, 300, 300, case.style)
+        local label = case.style .. " at " .. case.angle .. " degrees"
+
+        assert_equal(case.left .. " " .. case.top, left .. " " .. top, label .. ": the indicator's corner")
+        assert_near(BORDER_GAP, radar_gap(left, top, size, 400, 300, 300, case.style), 0.75,
+            label .. ": the gap to the border")
+    end
+
+    -- Without the setting the indicator sits at 135 degrees, the lower right.
+    local harness = new_indicator()
+
+    assert_equal("646 546", table.concat({ harness.place(400, 300, 300, "circle") }, " ", 1, 2), "the default place")
+
+    -- At every angle the diamond keeps its gap to the border; on a circle it grows a little
+    -- between the eight main directions, and around a box it is exact along the sides and corners.
+    for _, style in ipairs({ "circle", "square" }) do
+        for angle = 0, 359 do
+            local swept = new_indicator({ settings = { pox_gas_indicator_angle = angle } })
+            local left, top, size = swept.place(400, 300, 300, style)
+            local gap = radar_gap(left, top, size, 400, 300, 300, style)
+            local label = style .. " at " .. angle .. " degrees"
+
+            assert_true(gap >= BORDER_GAP - 0.75, label .. ": the gap to the border is " .. gap)
+            assert_true(gap <= BORDER_GAP + (style == "circle" and 9 or 0.75), label .. ": the gap to the border is "
+                .. gap)
+        end
+    end
+end)
+
+test("the angle setting wraps around and is read again every thirty draws", function()
+    for _, case in ipairs({
+        { angle = 495, same_as = 135 },
+        { angle = -90, same_as = 270 },
+        { angle = 360, same_as = 0 },
+        { angle = "90", same_as = 90 },
+        { angle = "east", same_as = 135 },
+    }) do
+        local harness = new_indicator({ settings = { pox_gas_indicator_angle = case.angle } })
+        local reference = new_indicator({ settings = { pox_gas_indicator_angle = case.same_as } })
+
+        assert_equal(table.concat({ reference.place(400, 300, 300, "square") }, " "),
+            table.concat({ harness.place(400, 300, 300, "square") }, " "),
+            "the place for the angle " .. tostring(case.angle))
+    end
+
+    local harness = new_indicator({ settings = { pox_gas_indicator_angle = 0 } })
+
+    assert_equal("522 238", table.concat({ harness.place(400, 300, 300) }, " ", 1, 2), "the place at the top")
+    harness.settings.pox_gas_indicator_angle = 90
+
+    for draw = 2, 30 do
+        assert_equal("522 238", table.concat({ harness.place(400, 300, 300) }, " ", 1, 2),
+            "the place in draw " .. draw)
+    end
+
+    assert_equal(1, harness.calls.angle, "reads of the angle setting in thirty draws")
+    assert_equal("706 422", table.concat({ harness.place(400, 300, 300) }, " ", 1, 2), "the place in draw 31")
+    assert_equal(2, harness.calls.angle, "reads of the angle setting in thirty-one draws")
+end)
+
+test("a legend in the indicator's way pushes it outward along its angle", function()
+    -- Below a square radar, where the overview's range legend sits.
+    local harness = new_indicator({ settings = { pox_gas_indicator_angle = 180 } })
+    local legend = { 480, 612, 620, 640 }
+    local left, top, size = harness.place(400, 300, 300, "square", legend, 1)
+
+    assert_equal(522, left, "the indicator left its angle")
+    assert_equal(645, top, "the indicator's top edge below the legend")
+    assert_true(legend_gap(left, top, size, legend, 1) >= LEGEND_GAP, "the gap to the legend")
+
+    -- A legend that is not in the way changes nothing.
+    assert_equal("522 606", table.concat({ harness.place(400, 300, 300, "square", { 100, 612, 300, 640 }, 1) }, " ", 1, 2),
+        "the place beside a legend out of the way")
+
+    -- On a diagonal the indicator moves along it, past a second legend where the first one's
+    -- end lies inside it, whichever of the two is listed first.
+    local diagonal = new_indicator()
+
+    assert_equal("690 590", table.concat({ diagonal.place(400, 300, 300, "square") }, " ", 1, 2),
+        "the place without a legend")
+
+    for _, boxes in ipairs({
+        { 700, 610, 760, 640 },
+        { 700, 610, 760, 640, 730, 650, 830, 700 },
+        { 730, 650, 830, 700, 700, 610, 760, 640 },
+    }) do
+        local count = #boxes / 4
+        local label = count .. " legends from " .. boxes[1]
+
+        left, top, size = diagonal.place(400, 300, 300, "square", boxes, count)
+        assert_equal(count == 1 and "744 644" or "804 704", left .. " " .. top, label .. ": the indicator's corner")
+        assert_near(left + size * 0.5 - 550, top + size * 0.5 - 450, 1, label .. ": the indicator left its angle")
+
+        for b = 1, count do
+            assert_true(legend_gap(left, top, size, boxes, b) >= LEGEND_GAP - 0.5, label .. ": the gap to legend " .. b)
+        end
+    end
+
+    -- A legend the indicator only reaches by leaving another is left as well, whichever of the
+    -- two is listed first.
+    for _, boxes in ipairs({
+        { 480, 612, 620, 640, 480, 670, 620, 700 },
+        { 480, 670, 620, 700, 480, 612, 620, 640 },
+    }) do
+        local label = "stacked legends from " .. boxes[2]
+
+        left, top, size = harness.place(400, 300, 300, "square", boxes, 2)
+        assert_equal("522 705", left .. " " .. top, label .. ": the indicator's corner")
+
+        for b = 1, 2 do
+            assert_true(legend_gap(left, top, size, boxes, b) >= LEGEND_GAP, label .. ": the gap to legend " .. b)
+        end
+    end
+
+    -- A box the indicator has already passed on its angle is left alone.
+    assert_equal("690 590", table.concat({ diagonal.place(400, 300, 300, "square", { 400, 300, 600, 500 }, 1) }, " ", 1,
+        2), "the place with a box behind the indicator")
+end)
+
+--- The indicator's corner for a radar with room on every side, by angle, as an independent
+-- instance of the indicator per angle places it far from every screen edge.
+local function new_free_places()
+    local by_angle = {}
+    local shift = 20000
+    local shifted = {}
+
+    return function(x, y, size, style, angle, boxes, box_count)
+        local harness = by_angle[angle]
+
+        if harness == nil then
+            harness = new_indicator({ settings = { pox_gas_indicator_angle = angle },
+                resolution = { width = 60000, height = 60000, inverse_scale = 1 } })
+            by_angle[angle] = harness
+        end
+
+        for b = 1, (box_count or 0) * 4 do
+            shifted[b] = boxes[b] + shift
+        end
+
+        local left, top, indicator_size = harness.place(x + shift, y + shift, size, style, shifted, box_count)
+
+        return left - shift, top - shift, indicator_size
+    end
 end
 
-test("a coral is drawn above the map and below every layer of every other marker", function()
-    local hud = load_hud({ enemy_display_style = "marked_icon" })
-    local enemy_kinds = { boss = "enemy_monstrosity" }
+--- The corner the indicator has to take on a screen; the first angle that fits, the configured
+-- one first and then its neighbours in steps of five degrees, clockwise before anticlockwise.
+-- Returns nil where no angle fits.
+local function expected_place(free_place, x, y, size, style, angle, width, height, boxes, box_count)
+    for step = 0, 36 do
+        for side = 1, step == 0 and 1 or 2 do
+            local left, top, indicator_size = free_place(x, y, size, style,
+                (angle + (side == 1 and step or -step) * 5) % 360, boxes, box_count)
 
-    -- One enemy kind per priority group, the first by name, beside the boss.
-    for kind, definition in pairs(hud.definitions.ENEMY_RADAR_DEFINITION_BY_KIND) do
-        local group = definition.priority_group
-
-        if enemy_kinds[group] == nil or kind < enemy_kinds[group] then
-            enemy_kinds[group] = kind
+            if left >= 0 and top >= 0 and left + indicator_size <= width and top + indicator_size <= height then
+                return left, top
+            end
         end
     end
 
-    for _, group in ipairs({ "horde", "common", "shooter", "elite", "special", "misc" }) do
-        assert_true(enemy_kinds[group] ~= nil, "no enemy kind in the priority group " .. group)
-    end
+    return nil, nil
+end
 
-    -- Each coral with a vertical arrow, the highest layer its marker draws on.
-    local corals = {
-        layered_target(hud, CORAL_KIND, "plain coral", { vertical_state = "up" }),
-        layered_target(hud, CORAL_WARNING_KIND, "warning coral", { vertical_state = "down" }),
-        layered_target(hud, CORAL_ACTIVE_KIND, "active coral", { vertical_state = "up" }),
-    }
-    -- Every enemy class as it is and in its threat look, with brackets, arrow and facing chevron,
-    -- and the markers that reach lowest on the layer every item shares: a healing radius, an item
-    -- and a teammate.
-    local others = {}
-    local threat_targets = {}
+test("at the screen's edge the indicator takes the nearest angle that fits, clockwise first", function()
+    local free_place = new_free_places()
 
-    for group, kind in pairs(enemy_kinds) do
-        local threat_target = layered_target(hud, kind, group .. " enemy in its threat look",
-            { threat_state = "not_targeting_source", vertical_state = "down", heading_x = 1, heading_y = 0 })
+    -- A square radar ten pixels from the right and the bottom edge; only its top and its left
+    -- have room. Both are 100 degrees away from the lower right, and the clockwise one is taken.
+    local harness = new_indicator()
+    local left, top, size = harness.place(1610, 770, 300, "square")
+    local expected_left, expected_top = expected_place(free_place, 1610, 770, 300, "square", 135, 1920, 1080)
 
-        others[#others + 1] = layered_target(hud, kind, group .. " enemy", { heading_x = 0, heading_y = -1 })
-        others[#others + 1] = threat_target
-        threat_targets[#threat_targets + 1] = threat_target
-    end
+    assert_equal(expected_left .. " " .. expected_top, left .. " " .. top, "the place in the lower right corner")
+    assert_equal("1548 1021", table.concat({ free_place(1610, 770, 300, "square", 235) }, " ", 1, 2),
+        "the place 100 degrees clockwise")
+    assert_equal("1861 708", table.concat({ free_place(1610, 770, 300, "square", 35) }, " ", 1, 2),
+        "the place 100 degrees anticlockwise")
+    assert_equal("1548 1021", left .. " " .. top, "the place is not the one 100 degrees clockwise")
+    assert_true(left >= 0 and top + size <= 1080, "the indicator is off the screen")
+    assert_near(BORDER_GAP, radar_gap(left, top, size, 1610, 770, 300, "square"), 0.75, "the gap to the border")
 
-    others[#others + 1] = layered_target(hud, "medical_crate_deployable", "medical crate")
-    others[#others + 1] = layered_target(hud, "pickup_ammo_small", "ammo pickup", { vertical_state = "up" })
-    others[#others + 1] = layered_target(hud, "player_teammate", "teammate",
-        { meta = { player_slot = 2, archetype_name = "veteran" } })
+    -- One pixel less room at the bottom, and the anticlockwise one is the nearest that fits.
+    left, top = harness.place(1610, 774, 300, "square")
+    expected_left, expected_top = expected_place(free_place, 1610, 774, 300, "square", 135, 1920, 1080)
+    assert_equal(expected_left .. " " .. expected_top, left .. " " .. top, "the place with less room at the bottom")
+    assert_equal("1861 712", left .. " " .. top, "the place is not the one 100 degrees anticlockwise")
 
-    local targets = {}
+    -- With room below only, the clockwise neighbour is taken before the anticlockwise one.
+    local below = new_indicator({ settings = { pox_gas_indicator_angle = 90 } })
 
-    for i = 1, #others do
-        targets[#targets + 1] = others[i]
-    end
+    left, top = below.place(1610, 400, 300, "circle")
+    expected_left, expected_top = expected_place(free_place, 1610, 400, 300, "circle", 90, 1920, 1080)
+    assert_equal(expected_left .. " " .. expected_top, left .. " " .. top, "the place at the right edge")
+    assert_true(top + 28 > 550, "the indicator did not move clockwise, down the right edge")
 
-    for i = 1, #corals do
-        targets[#targets + 1] = corals[i]
-    end
+    -- A radar that leaves no room on any side; the configured place is moved onto the screen.
+    local cramped = new_indicator({ resolution = { width = 640, height = 640, inverse_scale = 1 } })
 
-    -- An enemy that turns to the Radar player between two frames flashes, on its lowest layer.
-    hud.draw(targets, 10)
+    assert_nil(expected_place(free_place, 20, 20, 600, "square", 135, 640, 640), "an angle fits a cramped screen")
+    assert_equal("584 584", table.concat({ cramped.place(20, 20, 600, "square") }, " ", 1, 2),
+        "the place on a cramped screen")
+    cramped.set_angle(300)
+    assert_equal("0 99", table.concat({ cramped.place(20, 20, 600, "square") }, " ", 1, 2),
+        "the place on a cramped screen at 300 degrees")
+end)
 
-    for i = 1, #threat_targets do
-        threat_targets[i].threat_state = "targeting_source"
-    end
+test("the indicator stays whole on the screen and off the radar for every size, place, style and angle", function()
+    local free_place = new_free_places()
+    local checked = 0
+    local moved = 0
+    local clamped = 0
 
-    local drawn = hud.draw(targets, 10.2)
-    local coral_top, coral_bottom = -math.huge, math.huge
+    -- Three screens of the game, the last one a UI space that is no whole number of pixels wide,
+    -- and one too small for the larger radars, where no angle fits.
+    for _, screen in ipairs({
+        { width = 1920, height = 1080, inverse_scale = 1 },
+        { width = 3440, height = 1440, inverse_scale = 0.75 },
+        { width = 1366, height = 768, inverse_scale = 1.40625 },
+        { width = 640, height = 640, inverse_scale = 1 },
+    }) do
+        local width, height = screen.width * screen.inverse_scale, screen.height * screen.inverse_scale
 
-    for i = 1, #corals do
-        local layers = drawn[corals[i]]
+        for _, size in ipairs({ 100, 180, 300, 520, 900 }) do
+            local far_x, far_y = width - size, height - size
+            local places = {
+                { 0, 0 }, { far_x * 0.5, 0 }, { far_x, 0 },
+                { 0, far_y * 0.5 }, { math.floor(far_x * 0.5), math.floor(far_y * 0.5) }, { far_x, far_y * 0.5 },
+                { 0, far_y }, { far_x * 0.5, far_y }, { far_x, far_y },
+                { 37, 23 }, { far_x - 41, far_y - 29 }, { -30, 200 }, { far_x + 30, far_y + 40 },
+            }
 
-        assert_true(layers ~= nil and #layers > 0, "the " .. corals[i].unit .. " was not drawn")
+            for _, style in ipairs({ "circle", "square", "auspex" }) do
+                for angle = 0, 345, 15 do
+                    local harness = new_indicator({ settings = { pox_gas_indicator_angle = angle }, resolution = screen })
 
-        for l = 1, #layers do
-            coral_top = math.max(coral_top, layers[l])
-            coral_bottom = math.min(coral_bottom, layers[l])
+                    for p = 1, #places do
+                        local x, y = places[p][1], places[p][2]
+
+                        -- With and without the overview's two legends, below and left of the radar.
+                        for legends = 0, 2, 2 do
+                            local boxes = {
+                                x + size * 0.5 - 70, y + size + 8, x + size * 0.5 + 70, y + size + 34,
+                                x - 68, y + size * 0.5 - 50, x - 8, y + size * 0.5 + 50,
+                            }
+                            local left, top, indicator_size = harness.place(x, y, size, style, boxes, legends)
+                            local label = string.format("%dx%d radar %d at %g,%g %s %d degrees %d legends", screen.width,
+                                screen.height, size, x, y, style, angle, legends)
+                            local expected_left, expected_top = expected_place(free_place, x, y, size, style, angle,
+                                width, height, boxes, legends)
+
+                            checked = checked + 1
+                            assert_true(left >= 0 and top >= 0 and left + indicator_size <= width
+                                and top + indicator_size <= height, label .. ": the indicator leaves the screen at "
+                                .. left .. "," .. top)
+
+                            if expected_left == nil then
+                                clamped = clamped + 1
+                            else
+                                local free_left, free_top = free_place(x, y, size, style, angle, boxes, legends)
+
+                                if free_left ~= left or free_top ~= top then
+                                    moved = moved + 1
+                                end
+
+                                assert_true(expected_left == left and expected_top == top,
+                                    label .. ": expected " .. expected_left .. "," .. expected_top .. ", got " .. left
+                                    .. "," .. top)
+                                assert_true(radar_gap(left, top, indicator_size, x, y, size, style) >= BORDER_GAP - 1.5,
+                                    label .. ": the indicator touches the radar")
+
+                                for b = 1, legends do
+                                    assert_true(legend_gap(left, top, indicator_size, boxes, b) >= LEGEND_GAP - 1.5,
+                                        label .. ": the indicator touches legend " .. b)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
         end
     end
 
-    -- An active coral is its backplate, frame, icon and arrow, each on a layer of its own.
-    local active_layers = {}
+    assert_equal(37440, checked, "placements checked")
+    assert_true(moved > 10000, "placements that had to leave their angle")
+    assert_true(clamped > 1000, "placements without a fitting angle")
+end)
 
-    for _, layer in ipairs(drawn[corals[3]]) do
-        assert_nil(active_layers[layer], "two layers of an active coral share the layer " .. layer)
-        active_layers[layer] = true
+test("the indicator is placed again only when something its place depends on changes", function()
+    local harness = new_indicator()
+    local boxes = { 480, 612, 620, 640, 100, 100, 150, 150 }
+    local x, y, size, style, count = 400, 300, 300, "circle", 1
+
+    local function place()
+        return harness.place(x, y, size, style, boxes, count)
     end
 
-    assert_equal(4, #drawn[corals[3]], "layers of an active coral with an arrow")
-    assert_true(coral_bottom > MAP_TOP_LAYER,
-        "a coral draws on the layer " .. coral_bottom .. ", which the frame and the map geometry use")
+    place()
 
-    local lowest_other = math.huge
+    local placed = harness.calls.sin
 
-    for i = 1, #others do
-        local layers = drawn[others[i]]
+    assert_true(placed > 0, "the first draw placed nothing")
 
-        assert_true(layers ~= nil and #layers > 0, "the " .. others[i].unit .. " was not drawn")
-
-        for l = 1, #layers do
-            assert_true(layers[l] > coral_top, "the " .. others[i].unit .. " draws on the layer " .. layers[l]
-                .. ", not above a coral's highest layer " .. coral_top)
-            lowest_other = math.min(lowest_other, layers[l])
-        end
+    for _ = 1, 100 do
+        place()
     end
 
-    for _, layer in ipairs(drawn[CENTRE_DOT]) do
-        assert_true(layer > coral_top, "the centre dot draws on the layer " .. layer .. ", not above a coral")
+    assert_equal(placed, harness.calls.sin, "the indicator was placed again without a change")
+
+    -- The square and the auspex radar share their border.
+    style = "square"
+    place()
+    assert_true(harness.calls.sin > placed, "the indicator was not placed again for another border")
+    placed = harness.calls.sin
+    style = "auspex"
+    place()
+    assert_equal(placed, harness.calls.sin, "the indicator was placed again for the same border")
+
+    for _, change in ipairs({
+        { name = "the radar's left edge", apply = function()
+            x = 410
+        end },
+        { name = "the radar's top edge", apply = function()
+            y = 310
+        end },
+        { name = "the radar size", apply = function()
+            size = 320
+        end },
+        { name = "the number of legends", apply = function()
+            count = 2
+        end },
+        { name = "a legend's edge", apply = function()
+            boxes[7] = 160
+        end },
+        { name = "the screen's width", apply = function()
+            harness.resolution.width = 2560
+        end },
+        { name = "the screen's height", apply = function()
+            harness.resolution.height = 1440
+        end },
+        { name = "the UI scale", apply = function()
+            harness.resolution.inverse_scale = 0.75
+        end },
+        { name = "the angle", apply = function()
+            harness.set_angle(200)
+        end },
+    }) do
+        change.apply()
+        place()
+        assert_true(harness.calls.sin > placed, "the indicator was not placed again for " .. change.name)
+        placed = harness.calls.sin
+        place()
+        place()
+        assert_equal(placed, harness.calls.sin, "the indicator was placed twice for " .. change.name)
     end
 
-    -- The check saw what it is about: the threat look adds a backplate, a frame and the flash under
-    -- an enemy's own marker, its brackets and chevron were drawn, and the flash is the lowest of all.
-    for i = 1, #threat_targets do
-        local threat_layers = drawn[threat_targets[i]]
-        local lowest = math.huge
+    -- A game without a resolution table is taken as 1920 by 1080.
+    harness.env.RESOLUTION_LOOKUP = nil
+    assert_equal(3, #harness.draw(1, 400, 300, 300), "textures without a resolution table")
+end)
 
-        for l = 1, #threat_layers do
-            lowest = math.min(lowest, threat_layers[l])
-        end
+test("a failing draw pauses the indicator and tries again", function()
+    local harness = new_indicator({ settings = { debug_mode = true } })
 
-        assert_true(#threat_layers >= 6, "the " .. threat_targets[i].unit .. " drew only " .. #threat_layers
-            .. " layers")
-        assert_equal(lowest_other, lowest, "the lowest layer of the " .. threat_targets[i].unit)
+    assert_equal(3, #harness.draw(10, 400, 300, 300), "textures before the failure")
+
+    harness.fail_texture = "the texture was refused"
+    harness.draw(10.5, 400, 300, 300)
+
+    local attempts = harness.calls.textures
+
+    assert_equal(1, #harness.lines, "lines for the failure")
+    assert_true(harness.lines[1]:find("[Radar] pox gas indicator draw failed (paused 5s): ", 1, true) == 1
+        and harness.lines[1]:find("the texture was refused", 1, true) ~= nil, "the failure line's text")
+
+    harness.fail_texture = nil
+    assert_equal(0, #harness.draw(12, 400, 300, 300), "textures during the pause")
+    assert_equal(0, #harness.draw(15.4, 400, 300, 300), "textures at the end of the pause")
+    assert_equal(attempts, harness.calls.textures, "a texture was tried during the pause")
+    assert_equal(3, #harness.draw(15.5, 400, 300, 300), "textures after the pause")
+
+    harness.fail_texture = "the texture was refused"
+    harness.draw(16, 400, 300, 300)
+    assert_equal(1, #harness.lines, "the same failure was logged twice")
+
+    -- A time that starts over is a new session; the pause ends with the old one.
+    harness.fail_texture = nil
+    assert_equal(3, #harness.draw(1, 400, 300, 300), "textures in a new session")
+
+    local quiet = new_indicator()
+
+    quiet.fail_texture = "the texture was refused"
+    quiet.draw(1, 400, 300, 300)
+    assert_equal(0, #quiet.lines, "a failure was logged without debug mode")
+end)
+
+test("the render settings keep their material flags", function()
+    local harness = new_indicator()
+    local draws = harness.draw(1, 400, 300, 300)
+
+    assert_equal(0, harness.ui_renderer.render_settings.material_flags, "the flags of a renderer without any")
+    assert_equal(0, draws[1].flags, "the flags while the plate was drawn")
+
+    harness.ui_renderer.render_settings.material_flags = 4
+    assert_equal(4, harness.draw(2, 400, 300, 300)[3].flags, "the flags a renderer already had")
+
+    harness.ui_renderer.render_settings = nil
+    assert_equal(3, #harness.draw(3, 400, 300, 300), "textures without render settings")
+end)
+
+test("a draw of the indicator creates nothing", function()
+    for _, state in ipairs({ SAFE, POTENTIAL, IMMINENT, ACTIVE }) do
+        local harness = new_indicator({ plain = true })
+        local draw = harness.indicator.draw
+        local ui_renderer = harness.ui_renderer
+        local boxes = { 480, 612, 620, 640 }
+        local t = 1
+
+        harness.state = state
+        harness.remaining = WARNING_DURATION
+        draw(ui_renderer, t, 400, 300, 300, INDICATOR_LAYER, "square", boxes, 1)
+
+        local textures = harness.calls.textures
+
+        assert_equal(0, created_kilobytes(2000, function()
+            t = t + 0.016
+            harness.remaining = harness.remaining - 0.004
+            draw(ui_renderer, t, 400, 300, 300, INDICATOR_LAYER, "square", boxes, 1)
+        end), "state " .. state .. ": kilobytes 2000 draws created")
+        assert_equal(textures + 12000, harness.calls.textures, "state " .. state .. ": textures of the counted draws")
     end
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- Module and indicator together
+-- ------------------------------------------------------------------------------------------
+
+test("the indicator shows what the module reads of the game, from safe to harmful gas", function()
+    local fog = new_fog({ volume = box_volume(0, 0, 10, 10, -1, 3) })
+    local harness = new_harness({ fogs = { fog } })
+    local indicator = new_indicator()
+
+    function indicator.mod:get_pox_gas_indicator()
+        return harness.mod:get_pox_gas_indicator()
+    end
+
+    local function plate_color(t)
+        local draws = indicator.draw(t, 400, 300, 300)
+
+        return draws[1] and draws[1].color or "nothing"
+    end
+
+    assert_equal("nothing", plate_color(0.5), "before the first scan")
+
+    harness.scan(1)
+    assert_equal(color_text(DARK_PLATE_COLOR), plate_color(1), "outside the gas")
+
+    harness.player = player_at(5, 5, 0)
+    harness.scan(2)
+    assert_equal(color_text(POTENTIAL_COLOR), plate_color(2), "inside a zone whose gas is off")
+
+    -- The warning runs on the gameplay clock; red at its start, yellow half a blink later.
+    warn(fog)
+    harness.scan(10)
+    assert_equal(color_text(IMMINENT_COLOR), plate_color(10), "at the start of the warning")
+    harness.clock.t = 10.6
+    assert_equal(color_text(POTENTIAL_COLOR), plate_color(10.6), "0.6 seconds into the warning")
+    harness.clock.t = 10.95
+    assert_equal(color_text(IMMINENT_COLOR), plate_color(10.95), "0.95 seconds into the warning")
+
+    activate(fog)
+    harness.scan(18.5)
+    assert_equal(color_text(ACTIVE_COLOR), plate_color(18.5), "inside harmful gas")
+
+    harness.mutator_manager._mutators = {}
+    harness.scan(19)
+    assert_equal("nothing", plate_color(19), "after the mission's Pox Gas ended")
 end)
 
 local failures = {}

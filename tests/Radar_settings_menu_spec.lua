@@ -434,69 +434,127 @@ end
 
 check(parent_id("saferoute_icon_scale") == "saferoute_group", "the SafeRoute markers have no icon size slider")
 
--- Pox Gas has two settings of its own. The Nurgle corals are an Environment marker right after the
--- barrels, shown by default, with one colour per phase under the dropdown and none for the parts
--- that are not settings. The floor tint is a Map Geometry checkbox right after the floor ranges,
--- on by default, that owns its colour.
-local coral_widget = widget_by_id.show_pox_gas_corals or {}
-local coral_colors = coral_widget.sub_widgets or {}
-local environment_widgets = (widget_by_id.environment_group or {}).sub_widgets or {}
-local geometry_widgets = (widget_by_id.radar_map_geometry_group or {}).sub_widgets or {}
-local coral_follows_barrels = false
-local tint_follows_ranges = false
+-- The Hazards group follows Environment on the Pickups tab and holds what warns of a hazard: the
+-- Pox Gas indicator with a colour per state and its place around the radar, the Pox Gas zones,
+-- and one checkbox per hazard patch family in the order fire, gas, slime. Each is on by default
+-- and owns its colours, and each kept the setting id it had before the group existed.
+do
+    local HAZARD_SETTINGS = {
+        {
+            "show_pox_gas_indicator",
+            "pox_gas_indicator_safe_color",
+            "pox_gas_indicator_potential_color",
+            "pox_gas_indicator_imminent_color",
+            "pox_gas_indicator_active_color",
+            "pox_gas_indicator_angle",
+        },
+        { "show_pox_gas_floor", "radar_navmesh_pox_gas_color" },
+        { "show_hazard_fire_patches", "radar_hazard_fire_color", "radar_hazard_tox_fire_color" },
+        { "show_hazard_gas_patches", "radar_hazard_gas_color" },
+        { "show_hazard_slime_patches", "radar_hazard_slime_color" },
+    }
+    local hazards_group = widget_by_id.hazards_group or {}
+    local hazard_widgets = hazards_group.sub_widgets or {}
 
-for i = 2, #environment_widgets do
-    if environment_widgets[i].setting_id == "show_pox_gas_corals" then
-        coral_follows_barrels = environment_widgets[i - 1].setting_id == "show_fire_barrels"
+    check(hazards_group.type == "group" and parent_id("hazards_group") == "pickups_group",
+        "the hazards are not a group of the Pickups tab")
+    check(#hazard_widgets == #HAZARD_SETTINGS,
+        "the Hazards group holds " .. #hazard_widgets .. " settings instead of " .. #HAZARD_SETTINGS)
+
+    for index, expected in ipairs(HAZARD_SETTINGS) do
+        local setting_id = expected[1]
+        local widget = hazard_widgets[index] or {}
+        local owned_ids = {}
+
+        for i = 1, #(widget.sub_widgets or {}) do
+            owned_ids[i] = widget.sub_widgets[i].setting_id
+        end
+
+        check(widget.setting_id == setting_id and widget.type == "checkbox" and widget.default_value == true
+            and widget.tooltip == setting_id .. "_tooltip",
+            setting_id .. " is not checkbox " .. index .. " of the Hazards group, on by default")
+        check(table.concat(owned_ids, ",") == table.concat(expected, ",", 2),
+            setting_id .. " owns " .. table.concat(owned_ids, ","))
+    end
+
+    -- The indicator's colours are opaque and explained by a tooltip of their own; what is drawn
+    -- on the radar floor is translucent, and the zones are a green.
+    for _, state in ipairs({ "safe", "potential", "imminent", "active" }) do
+        local color = widget_by_id["pox_gas_indicator_" .. state .. "_color"] or {}
+
+        check((color.default_value or {})[1] == 255 and color.tooltip == "pox_gas_indicator_color_slider_tooltip",
+            "the indicator's " .. state .. " colour is not opaque by default, or lacks the tooltip that names the states")
+    end
+
+    for _, color_id in ipairs({
+        "radar_navmesh_pox_gas_color",
+        "radar_hazard_fire_color",
+        "radar_hazard_tox_fire_color",
+        "radar_hazard_gas_color",
+        "radar_hazard_slime_color",
+    }) do
+        local color_default = (widget_by_id[color_id] or {}).default_value or {}
+
+        check((color_default[1] or 0) > 0 and (color_default[1] or 255) < 255,
+            color_id .. " does not default to a translucent colour")
+    end
+
+    local zone_default = (widget_by_id.radar_navmesh_pox_gas_color or {}).default_value or {}
+
+    check((zone_default[3] or 0) > (zone_default[2] or 0) and (zone_default[3] or 0) > (zone_default[4] or 0),
+        "the Pox Gas zones do not default to a green")
+
+    -- The indicator's place: whole degrees clockwise from the top, every angle but the full turn.
+    local angle = widget_by_id.pox_gas_indicator_angle or {}
+    local angle_range = angle.range or {}
+
+    check(angle.type == "numeric" and angle_range[1] == 0 and angle_range[2] == 359 and angle.default_value == 135
+        and angle.decimals_number == 0 and angle.step_size_value == 1
+        and angle.tooltip == "pox_gas_indicator_angle_tooltip",
+        "the indicator's place is not a slider of 0 to 359 whole degrees that starts at 135")
+
+    -- Nothing of a hazard is left in Map Geometry, whose floor band colours stayed with their
+    -- source; the barrels stayed Environment markers, and the Nurgle coral markers are gone.
+    for _, sibling in ipairs((widget_by_id.radar_map_geometry_group or {}).sub_widgets or {}) do
+        local setting_id = tostring(sibling.setting_id)
+
+        check(setting_id:find("pox_gas", 1, true) == nil and setting_id:find("hazard", 1, true) == nil,
+            setting_id .. " is a hazard setting left in Map Geometry")
+    end
+
+    for setting_id in pairs(widget_by_id) do
+        check(setting_id:find("coral", 1, true) == nil, setting_id .. " is a setting of the removed Nurgle coral markers")
+    end
+
+    check(parent_id("radar_navmesh_color") == "map_geometry_source"
+        and shows("map_geometry_source", "auto", "radar_navmesh_above_color"),
+        "the floor band colours moved with the Pox Gas zones")
+    check(parent_id("show_explosive_barrels") == "environment_group"
+        and parent_id("show_fire_barrels") == "environment_group",
+        "the barrels are no Environment markers any more")
+
+    -- A profile that saved these settings while they sat in Map Geometry keeps every choice.
+    local saved_store = {
+        show_pox_gas_floor = false,
+        show_hazard_fire_patches = false,
+        show_hazard_gas_patches = true,
+        radar_navmesh_pox_gas_color = { 60, 1, 2, 3 },
+        radar_hazard_slime_color = { 70, 4, 5, 6 },
+    }
+    local saved_before = copy(saved_store)
+
+    load_data(saved_store)
+
+    for key, value in pairs(saved_before) do
+        local unchanged = type(value) == "table" and same_color(value, saved_store[key]) or saved_store[key] == value
+
+        check(unchanged, "moving the hazard settings into their group changed the saved " .. key)
+    end
+
+    for key in pairs(saved_store) do
+        check(saved_before[key] ~= nil, "moving the hazard settings into their group saved " .. key)
     end
 end
-
-for i = 2, #geometry_widgets do
-    if geometry_widgets[i].setting_id == "show_pox_gas_floor" then
-        tint_follows_ranges = geometry_widgets[i - 1].setting_id == "navmesh_range_below"
-    end
-end
-
-check(coral_widget.type == "dropdown" and coral_widget.default_value == "icon_only" and coral_follows_barrels
-    and coral_widget.tooltip == "show_pox_gas_corals_tooltip",
-    "the Nurgle corals are not an Environment dropdown after the barrels with an icon only default")
-check(#(coral_widget.options or {}) == 3 and option_of("show_pox_gas_corals", "icon_distance") ~= nil
-    and option_of("show_pox_gas_corals", "off") ~= nil
-    and (option_of("show_pox_gas_corals", "icon_only") or {}).icon
-        == "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
-    "the Nurgle corals do not offer icon, icon and distance and off with the coral icon")
-check(#coral_colors == 3
-    and coral_colors[1].setting_id == "hazard_pox_gas_coral_marker_color"
-    and coral_colors[2].setting_id == "hazard_pox_gas_coral_warning_marker_color"
-    and coral_colors[3].setting_id == "hazard_pox_gas_coral_active_plate_color",
-    "the Nurgle corals do not list their plain, warning and active colours in that order")
-check(shows("show_pox_gas_corals", "icon_only", "hazard_pox_gas_coral_warning_marker_color")
-    and shows("show_pox_gas_corals", "icon_distance", "hazard_pox_gas_coral_active_plate_color")
-    and (option_of("show_pox_gas_corals", "off") or {}).show_widgets == nil,
-    "the coral colours do not follow the coral marker")
-check(widget_by_id.hazard_pox_gas_coral_active_marker_color == nil
-    and widget_by_id.hazard_pox_gas_coral_warning_plate_color == nil
-    and widget_by_id.hazard_pox_gas_coral_warning_frame_color == nil
-    and widget_by_id.hazard_pox_gas_coral_active_frame_color == nil,
-    "a fixed part of a coral marker became a setting")
-check((coral_colors[2] or {}).title == "pox_gas_coral_warning_color_title"
-    and (coral_colors[3] or {}).title == "pox_gas_coral_active_color_title",
-    "the coral phase colours are not titled by their phase")
-
-local tint_widget = widget_by_id.show_pox_gas_floor or {}
-local tint_default = (widget_by_id.radar_navmesh_pox_gas_color or {}).default_value or {}
-
-check(tint_widget.type == "checkbox" and tint_widget.default_value == true and tint_follows_ranges
-    and tint_widget.tooltip == "show_pox_gas_floor_tooltip",
-    "the Pox Gas floor tint is not a Map Geometry checkbox after the floor ranges that is on by default")
-check(parent_id("radar_navmesh_pox_gas_color") == "show_pox_gas_floor",
-    "the Pox Gas tint colour does not hide with its toggle")
-check((tint_default[1] or 0) > 0 and (tint_default[1] or 255) < 255
-    and (tint_default[3] or 0) > (tint_default[2] or 0) and (tint_default[3] or 0) > (tint_default[4] or 0),
-    "the Pox Gas tint does not default to a translucent green")
-check(parent_id("radar_navmesh_color") == "map_geometry_source"
-    and shows("map_geometry_source", "auto", "radar_navmesh_above_color"),
-    "the floor band colours moved with the Pox Gas tint")
 check(shows("show_players", "dot_only", "show_player_state_icons")
     and shows("show_players", "marked_icon", "player_marker_range_mode")
     and option_of("show_players", "off").show_widgets == nil,
@@ -663,7 +721,7 @@ check(parent_id("show_player_tag_distance_text") == "show_player_tags"
 -- Layout keeps the order the tabs had.
 local ORDER = {
     layout_group = { "position_group", "radar_frame_group", "radar_colors_group", "radar_map_geometry_group", "nearby_highlight_group" },
-    pickups_group = { "common_pickups_group", "materials_group", "environment_group", "deployables_group" },
+    pickups_group = { "common_pickups_group", "materials_group", "environment_group", "hazards_group", "deployables_group" },
     objectives_group = { "mission_objective_group", "primary_objective_group", "secondary_objective_group", "martyr_s_skull_group", "event_group" },
     expeditions_group = { "expeditions_location_group", "expeditions_specific_group" },
 }

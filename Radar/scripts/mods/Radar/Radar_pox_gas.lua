@@ -1,4 +1,4 @@
---- Pox Gas on the radar; Nurgle coral markers and the gassed part of the Live scan floor.
+--- Pox Gas on the radar; the mission's gas zones as floor blocks and the state of the hazard indicator.
 -- Covers the mission gas run by the `mutator_toxic_gas_volumes` mutator, which is the Pox Gas
 -- condition and every condition combined with it. That mutator's lookup is the scope gate, so
 -- the gas of the Karnak Twins and of Expedition events, which place the same fog units, and a
@@ -6,30 +6,39 @@
 --
 -- The server alone runs the gas timers. A client reads what the game mirrors to it; each
 -- `ToxicGasFog` component's visibility (`_volume_enabled`, also replayed to a joining player) and
--- low gas warning (`_low_gas_created`, never replayed), and each `ToxicGasCorals` component's
--- warning. The fields are read with `rawget` on every droppable scan, so a destroyed component
--- is safe to ask, a mod reload loses nothing and no component is hooked. A coral is tracked as a
--- radar point whose kind tells its phase; active while a fog of its group is visible, warning
--- while its own or its group's low gas runs, and the plain kind otherwise, which is a dormant
--- coral as much as one whose warning a late join missed.
+-- low gas warning (`_low_gas_created`, never replayed). The fields are read with `rawget` on
+-- every droppable scan, so a destroyed component is safe to ask, a mod reload loses nothing and
+-- no component is hooked. A cloud is active while the game shows its fog, which is as long as
+-- its gas hurts, and warns while its low gas runs, the game's 8.5 seconds before that.
 --
--- The floor cover says which Live scan triangles lie in active gas. Gas only acts through the
--- `BuffVolume` on a fog unit, which tests a unit's position 0.1 m up against the unit's `volume`.
--- A cloud's footprint asks the engine that same question at the corners of every navmesh
--- triangle near the volume, splits triangles the boundary crosses, and keeps the inside part of
--- the last split as small triangles. It is built a budget of samples at a time while the Live
--- scan draws, from the moment a cloud warns, and kept per geometry revision. The cover is the
--- union of the finished footprints of the visible clouds, rebuilt only when one of them changes.
--- A fog without a `BuffVolume`, with an inverted one or without the volume is never tinted, and a
--- failing engine call switches off that cloud's tint alone.
+-- Gas only acts through the `BuffVolume` on a fog unit, which tests a unit's position 0.1 m up
+-- against the unit's `volume`. Both parts of this module ask the engine that same question.
+--
+-- A cloud's footprint is the set of cells of a world-aligned one metre grid whose centre lies in
+-- the volume, asked at the middle of the volume's height and kept as runs of cells per row. It
+-- is sampled a budget of cells per scan, the clouds that warn or are active first and the rest
+-- of the mission's clouds after them, so a zone is usually known before its gas starts. A gas
+-- zone is the union of the finished footprints of the clouds in one phase; the warning zone,
+-- which is drawn faint, and the active zone. Within a zone no cell is covered twice, each row's
+-- cells become runs and equal runs of neighbouring rows one rectangle, and a zone is rebuilt
+-- only when a cloud of its phase changes. A rectangle carries the height the floor rules of
+-- `ui/Radar_hazard_patch_renderer.lua` judge it by, which draws the zones with every map
+-- geometry source.
+--
+-- The indicator state says where the Radar player stands; outside every gas volume, inside one
+-- whose gas is off, inside one that warns, or inside active gas. The time a warning has left
+-- comes from the game's own timer where this machine runs it, the host, and from the first
+-- sight of the low gas plus the game's warning time on a client.
+--
+-- A fog without a `BuffVolume`, with an inverted one or without a readable volume is left out of
+-- both parts, and a failing engine call costs that cloud alone.
 --
 -- Installer module, installed with the feature modules into Radar's shared runtime environment
--- (see `Radar.lua`). Contributes `_scan_pox_gas` and `_reset_pox_gas_state`, the `mod` method
--- `get_pox_gas_floor_cover` for `ui/Radar_navmesh_renderer.lua`, and chains `mod.on_disabled`.
--- Relies on `_safe_extension_system`, `_safe_unit_alive`, `_safe_unit_position`,
--- `_safe_gameplay_time` and `_radar_player` from `Radar_runtime_helpers.lua`, on `_track_point`
--- and `_kind_enabled` from `Radar_tracking.lua`, and on `mod:get_navmesh_nearby_buckets` from
--- `Radar_navmesh.lua`.
+-- (see `Radar.lua`). Contributes `_scan_pox_gas` and `_reset_pox_gas_state`, the `mod` methods
+-- `get_pox_gas_patches` for `ui/Radar_hazard_patch_renderer.lua` and `get_pox_gas_indicator` for
+-- `ui/Radar_pox_gas_indicator.lua`, and chains `mod.on_disabled`. Relies on
+-- `_safe_extension_system`, `_safe_unit_alive`, `_safe_unit_position`, `_safe_gameplay_time` and
+-- `_radar_player` from `Radar_runtime_helpers.lua`.
 -- module: Radar_pox_gas
 -- author: LucLeto
 return function(env)
@@ -42,9 +51,10 @@ return function(env)
     local tonumber = tonumber
     local tostring = tostring
     local type = type
+    local math_floor = math.floor
     local math_huge = math.huge
-    local math_sqrt = math.sqrt
     local string_format = string.format
+    local table_sort = table.sort
 
     local table_clear = table.clear or function(t)
         for k in pairs(t) do
@@ -59,94 +69,133 @@ return function(env)
     --- The mutator that runs the mission's Pox Gas, and the components and volume it works through.
     local POX_GAS_MUTATOR_NAME = "mutator_toxic_gas_volumes"
     local FOG_COMPONENT_NAME = "ToxicGasFog"
-    local CORAL_COMPONENT_NAME = "ToxicGasCorals"
     local BUFF_VOLUME_COMPONENT_NAME = "BuffVolume"
     local GAS_VOLUME_NAME = "volume"
 
-    --- Scan source and point id prefix of every coral point, and the coral kind of each phase.
-    local POX_GAS_SOURCE = "pox_gas"
-    local CORAL_POINT_ID_PREFIX = "pox_gas_coral:"
-    local CORAL_KIND = "hazard_pox_gas_coral"
-    local CORAL_WARNING_KIND = "hazard_pox_gas_coral_warning"
-    local CORAL_ACTIVE_KIND = "hazard_pox_gas_coral_active"
-
-    --- Setting that switches the floor tint, on unless it is switched off.
+    --- Settings that switch the floor zones and the hazard indicator, each on unless it is switched off.
     local FLOOR_SETTING_ID = "show_pox_gas_floor"
-
-    --- A cloud group's key is its section times this plus its id; ids stay below 1000.
-    local GROUP_KEY_STRIDE = 1000
+    local INDICATOR_SETTING_ID = "show_pox_gas_indicator"
 
     --- Seconds the scan rests after a failure before it tries again.
     local SCAN_FAILURE_COOLDOWN = 5
 
-    --- Footprint sampling.
-    -- A floor point is tested `SAMPLE_HEIGHT` metres up, as the game tests a unit's position. A
-    -- triangle with an edge over the square root of `LEAF_EDGE_SQ` metres is split at its edge
-    -- midpoints, `MAX_SPLIT_DEPTH` times at most, and an edge the boundary crosses is halved
-    -- `BISECT_STEPS` times to find where. A piece under `MIN_PIECE_DOUBLE_AREA`, twice its area in
-    -- square metres, is left out. One call of the floor cover takes about `SAMPLE_BUDGET` samples;
-    -- the triangle that reaches the budget is finished first.
-    local SAMPLE_HEIGHT = 0.1
-    local LEAF_EDGE_SQ = 2 * 2
-    local MAX_SPLIT_DEPTH = 3
-    local BISECT_STEPS = 5
-    local MIN_PIECE_DOUBLE_AREA = 0.0001
-    local SAMPLE_BUDGET = 256
+    --- Seconds from a cloud's low gas to its harmful gas; the mutator's own activating time.
+    local WARNING_DURATION = 8.5
 
-    --- How much of a triangle lies in a volume.
-    local COVER_NONE = 0
-    local COVER_SOME = 1
-    local COVER_ALL = 2
+    --- Indicator states; hidden, then the four the indicator shows.
+    -- Safe outside every gas volume, potential inside one whose gas is off, imminent inside one
+    -- that warns and active inside harmful gas.
+    local INDICATOR_HIDDEN = 0
+    local INDICATOR_SAFE = 1
+    local INDICATOR_POTENTIAL = 2
+    local INDICATOR_IMMINENT = 3
+    local INDICATOR_ACTIVE = 4
+    local INDICATOR_STATE_NAMES = { "safe", "potential", "imminent", "active" }
+
+    --- Footprint sampling.
+    -- The Radar player's position is tested `SAMPLE_HEIGHT` metres up, as the game tests a unit.
+    -- A volume `MAX_FOOTPRINT_SPAN` metres wide or wider, or farther than `MAX_COORDINATE` metres
+    -- from the world's origin, is left out. A scan samples up to `NEEDED_SAMPLE_BUDGET` cells
+    -- while a cloud that warns or is active lacks its footprint and `IDLE_SAMPLE_BUDGET` cells
+    -- otherwise; the row that reaches the budget is finished first.
+    local SAMPLE_HEIGHT = 0.1
+    local MAX_FOOTPRINT_SPAN = 256
+    local MAX_COORDINATE = 4000
+    local NEEDED_SAMPLE_BUDGET = 1024
+    local IDLE_SAMPLE_BUDGET = 256
+
+    --- Packing of a run of cells into one sortable number; its row, its first column, its length
+    -- less one, then its cloud's place in the cloud list. Rows and columns are offset by
+    -- `COORDINATE_OFFSET`.
+    local COORDINATE_OFFSET = 4096
+    local COORDINATE_STRIDE = 8192
+    local LENGTH_STRIDE = 256
+    local SLOT_STRIDE = 4096
+
+    --- Zone building.
+    -- Runs that touch within a row join while their heights differ by `ZONE_HEIGHT_STEP` metres
+    -- at most; where two levels overlap, a cell belongs to the run that starts first.
+    -- `CURRENT_FLOOR_HALF_DZ` is the patch renderer's current floor band, and
+    -- `HAZARD_FAMILY_POX_GAS` the family index it colours a Pox Gas zone by.
+    local ZONE_HEIGHT_STEP = 0.5
+    local CURRENT_FLOOR_HALF_DZ = 2.5
+    local HAZARD_FAMILY_POX_GAS = 5
 
     -- ----------------------------------------------------------------------------
     -- Mutable runtime state
     -- ----------------------------------------------------------------------------
 
-    --- Discovered fog clouds and corals, and the component system and unit counts they were read from.
-    -- A cloud is `{ unit, component, text, tintable, active, warning, phase, footprint }` and a
-    -- coral `{ unit, components, component_count, clouds, cloud_count, position, point_id }`.
-    -- `_clouds_by_key` lists the clouds of each group key while a discovery runs.
+    --- Discovered fog clouds, and the component system and unit count they were read from.
+    -- A cloud is `{ unit, component, text, slot, readable, active, warning, warning_t, phase,
+    -- host_entry, min_x, max_x, min_y, max_y, min_z, max_z, sample_z, block_z, col0, col1, row0,
+    -- row1, next_row, footprint_done, runs, run_count, cells, samples, steps }`. `runs` holds
+    -- three numbers per run of cells, its row, first column and last column. `_cloud_by_unit`
+    -- maps a fog unit to its cloud, so a later discovery keeps what a cloud already knows.
     local _clouds = {}
     local _cloud_count = 0
-    local _corals = {}
-    local _coral_count = 0
-    local _clouds_by_key = {}
+    local _cloud_by_unit = {}
     local _discovered_system = nil
     local _discovered_fog_count = -1
-    local _discovered_coral_count = -1
     local _holds_state = false
 
-    --- Whether a tintable cloud warns or is visible while the floor tint is on, the only time the cover works.
-    local _floor_wanted = false
+    --- The host's own cloud list the clouds are linked to; nil on a client and false before the first look.
+    local _host_list = false
 
-    --- Floor cover; a navmesh triangle index maps to true or to the list of its inside pieces.
-    -- The revision grows with every rebuild, and the geometry and its revision are the ones the
-    -- footprints index into.
-    local _cover = {}
-    local _cover_revision = 0
-    local _cover_dirty = false
-    local _cover_filled = false
-    local _footprint_geometry = nil
-    local _footprint_revision = nil
+    --- Whether a readable cloud may still lack its footprint.
+    local _footprints_pending = false
 
-    --- Scratch state of the footprint build; the bucket list of a query, the volume test and its
-    -- unit, the samples taken in the current call, and the pieces of the current triangle with
-    -- twice their area.
-    local _scratch_buckets = {}
-    local _scratch_pieces = {}
-    local _piece_count = 0
-    local _piece_double_area = 0
-    local _sample_volume = nil
-    local _sample_vector = nil
-    local _sample_unit = nil
-    local _sample_count = 0
+    --- The two gas zones, shaped like hazard patches, and what they hold.
+    -- `_zones` lists the warning zone and the active zone in the order they are drawn in. A zone
+    -- is `{ family, faint, rects, rect_count, min_x, max_x, min_y, max_y, min_z, max_z }`;
+    -- `rects` holds five numbers per rectangle, its world `x0, y0, x1, y1` and its height `z`,
+    -- and entries past `rect_count` rectangles are stale. A dirty zone is rebuilt on the next
+    -- scan, and `_zone_rect_total` counts the rectangles of both.
+    local _warning_zone = {
+        family = HAZARD_FAMILY_POX_GAS,
+        faint = true,
+        rects = {},
+        rect_count = 0,
+        min_x = 0,
+        max_x = 0,
+        min_y = 0,
+        max_y = 0,
+        min_z = 0,
+        max_z = 0,
+    }
+    local _active_zone = {
+        family = HAZARD_FAMILY_POX_GAS,
+        faint = false,
+        rects = {},
+        rect_count = 0,
+        min_x = 0,
+        max_x = 0,
+        min_y = 0,
+        max_y = 0,
+        min_z = 0,
+        max_z = 0,
+    }
+    local _zones = { _warning_zone, _active_zone }
+    local _warning_dirty = false
+    local _active_dirty = false
+    local _zone_rect_total = 0
 
-    --- Failure and debug log state; the time the scan may run again, the last failure and exposure
-    -- written, and whether the discovery was written.
+    --- Scratch state of a zone rebuild; the packed runs with the number of entries the last use
+    -- left, and the rectangles the previous and the current row touched.
+    local _scratch_keys = {}
+    local _scratch_key_count = 0
+    local _scratch_open = {}
+    local _scratch_next_open = {}
+
+    --- Indicator state of the last scan, and the gameplay time the gas around the player turns harmful.
+    local _indicator_state = INDICATOR_HIDDEN
+    local _indicator_activate_t = 0
+
+    --- Failure and debug log state; the time the scan may run again, the last failure and
+    -- indicator line written, and whether the discovery was written.
     local _retry_t = 0
     local _last_logged_failure = nil
     local _logged_discovery = false
-    local _logged_exposure = nil
+    local _logged_indicator = nil
 
     -- ----------------------------------------------------------------------------
     -- Helpers
@@ -176,52 +225,54 @@ return function(env)
         mod:info(string_format("[Radar] pox gas %s failed | %s", what, tostring(failure)))
     end
 
-    --- Returns whether the current mission runs the Pox Gas mutator.
+    --- Returns the mission's Pox Gas mutator, or nil when the mission runs none.
     -- Asked on every scan; the lookup is one table read on the game's side.
-    -- treturn: bool
-    local function _mission_has_pox_gas()
+    -- treturn: ?tab mutator
+    local function _pox_gas_mutator()
         local managers = Managers
         local state_managers = managers and managers.state
         local mutator_manager = state_managers and state_managers.mutator
 
         if type(mutator_manager) ~= "table" then
-            return false
+            return nil
         end
 
         local mutator = mutator_manager.mutator
 
         if type(mutator) ~= "function" then
-            return false
+            return nil
         end
 
-        return mutator(mutator_manager, POX_GAS_MUTATOR_NAME) ~= nil
+        return mutator(mutator_manager, POX_GAS_MUTATOR_NAME)
     end
 
-    --- Drops every cloud, coral, footprint and the cover, unless nothing is held.
+    --- Empties both gas zones.
+    local function _clear_zones()
+        _warning_zone.rect_count = 0
+        _active_zone.rect_count = 0
+        _zone_rect_total = 0
+    end
+
+    --- Drops every cloud, footprint and zone and hides the indicator, unless nothing is held.
     local function _drop_state()
         if not _holds_state then
             return
         end
 
         table_clear(_clouds)
-        table_clear(_corals)
-        table_clear(_clouds_by_key)
-        table_clear(_cover)
-        table_clear(_scratch_buckets)
+        table_clear(_cloud_by_unit)
         _cloud_count = 0
-        _coral_count = 0
         _discovered_system = nil
         _discovered_fog_count = -1
-        _discovered_coral_count = -1
-        _floor_wanted = false
-        _cover_revision = _cover_revision + 1
-        _cover_dirty = false
-        _cover_filled = false
-        _footprint_geometry = nil
-        _footprint_revision = nil
-        _sample_unit = nil
+        _host_list = false
+        _footprints_pending = false
+        _clear_zones()
+        _warning_dirty = false
+        _active_dirty = false
+        _indicator_state = INDICATOR_HIDDEN
+        _indicator_activate_t = 0
         _logged_discovery = false
-        _logged_exposure = nil
+        _logged_indicator = nil
         _holds_state = false
     end
 
@@ -229,71 +280,137 @@ return function(env)
     -- Discovery
     -- ----------------------------------------------------------------------------
 
-    --- Returns the group key of a fog or coral component from its section and id data.
-    -- tab: component component
-    -- param: unit unit handle
-    -- string: section_field name of the section data field
-    -- treturn: ?number key, nil when either value is missing
-    local function _group_key(component, unit, section_field)
-        local section = tonumber(component:get_data(unit, section_field))
+    --- Returns a fog component's group as text, its section and its id.
+    -- tab: component fog component
+    -- param: unit fog unit
+    -- treturn: string `section/id`, or `-` when either value is missing
+    local function _group_text(component, unit)
+        local section = tonumber(component:get_data(unit, "section"))
         local id = tonumber(component:get_data(unit, "id"))
 
         if section == nil or id == nil then
-            return nil
+            return "-"
         end
 
-        return section * GROUP_KEY_STRIDE + id
+        return string_format("%d/%d", section, id)
     end
 
-    --- Returns whether a fog unit carries gas the floor cover can read.
+    --- Reads a fog unit's gas volume into its cloud; run inside `pcall` by `_discover`.
     -- The game applies gas through the unit's last `BuffVolume`, inside the unit's volume; without
-    -- that component, with an inverted one or without the volume there is no footprint to read.
+    -- that component, with an inverted one or without the volume there is nothing to read. The
+    -- volume's points are its bottom corners in world space, and it reaches its height above
+    -- them. The cells to sample are those whose centre lies within the points' bounds. The block
+    -- height is the base lifted just enough for the renderer's current floor band to hold the
+    -- whole volume, so a player anywhere inside it sees its blocks in the full look.
     -- tab: component_system component system
-    -- param: unit fog unit
-    -- treturn: bool
-    local function _fog_is_tintable(component_system, unit)
+    -- tab: cloud cloud record
+    -- treturn: bool whether the volume can be read
+    local function _read_volume(component_system, cloud)
+        local unit = cloud.unit
         local unit_api = Unit
-        local has_volume = unit_api and unit_api.has_volume
 
-        if type(has_volume) ~= "function" or type(unit_api.is_point_inside_volume) ~= "function"
-            or type(unit_api.volume_points) ~= "function" then
+        if type(unit_api) ~= "table" or type(unit_api.has_volume) ~= "function"
+            or type(unit_api.is_point_inside_volume) ~= "function" or type(unit_api.volume_points) ~= "function"
+            or type(unit_api.volume_height) ~= "function" then
             return false
         end
 
         local buff_volumes = component_system:get_components(unit, BUFF_VOLUME_COMPONENT_NAME)
         local buff_volume = buff_volumes[#buff_volumes]
 
-        if buff_volume == nil or buff_volume:get_data(unit, "inverse") == true then
+        if buff_volume == nil or buff_volume:get_data(unit, "inverse") == true
+            or unit_api.has_volume(unit, GAS_VOLUME_NAME) ~= true then
             return false
         end
 
-        return has_volume(unit, GAS_VOLUME_NAME) == true
+        local min_x, max_x = math_huge, -math_huge
+        local min_y, max_y = math_huge, -math_huge
+        local min_z, max_z = math_huge, -math_huge
+        local z_sum = 0
+        local point_count = 0
+
+        for _, point in pairs(unit_api.volume_points(unit, GAS_VOLUME_NAME)) do
+            local x, y, z = point.x, point.y, point.z
+
+            if x < min_x then
+                min_x = x
+            end
+
+            if x > max_x then
+                max_x = x
+            end
+
+            if y < min_y then
+                min_y = y
+            end
+
+            if y > max_y then
+                max_y = y
+            end
+
+            if z < min_z then
+                min_z = z
+            end
+
+            if z > max_z then
+                max_z = z
+            end
+
+            z_sum = z_sum + z
+            point_count = point_count + 1
+        end
+
+        local height = unit_api.volume_height(unit, GAS_VOLUME_NAME)
+
+        if not (point_count >= 3 and type(height) == "number" and height > 0 and height < math_huge
+                and max_x - min_x < MAX_FOOTPRINT_SPAN and max_y - min_y < MAX_FOOTPRINT_SPAN
+                and min_x >= -MAX_COORDINATE and max_x <= MAX_COORDINATE
+                and min_y >= -MAX_COORDINATE and max_y <= MAX_COORDINATE
+                and min_z >= -MAX_COORDINATE and max_z <= MAX_COORDINATE) then
+            return false
+        end
+
+        local base = z_sum / point_count
+        local lift = height - CURRENT_FLOOR_HALF_DZ
+
+        if lift > height * 0.5 then
+            lift = height * 0.5
+        end
+
+        if lift < 0 then
+            lift = 0
+        end
+
+        cloud.min_x = min_x
+        cloud.max_x = max_x
+        cloud.min_y = min_y
+        cloud.max_y = max_y
+        cloud.min_z = min_z
+        cloud.max_z = max_z + height
+        cloud.sample_z = base + height * 0.5
+        cloud.block_z = base + lift
+        cloud.col0 = -math_floor(0.5 - min_x)
+        cloud.col1 = math_floor(max_x - 0.5)
+        cloud.row0 = -math_floor(0.5 - min_y)
+        cloud.row1 = math_floor(max_y - 0.5)
+        cloud.next_row = cloud.row0
+
+        return true
     end
 
-    --- Reads every fog cloud and coral of the mission from the component system.
-    -- One cloud per fog unit, read through its last fog component as the mutator drives it, and
-    -- one coral per coral unit. A coral is linked to the clouds that share a group key with any of
-    -- its components. Runs once per mission and again when the unit lists change.
+    --- Reads every fog cloud of the mission from the component system.
+    -- One cloud per fog unit, read through its last fog component as the mutator drives it. A
+    -- unit that already has a cloud keeps it, with its footprint and the time its warning was
+    -- first seen. Runs once per mission and again when the unit list changes.
     -- tab: component_system component system
     -- tab: fog_units units with a fog component
     -- int: fog_count number of fog units
-    -- tab: coral_units units with a coral component
-    -- int: coral_count number of coral units
-    local function _discover(component_system, fog_units, fog_count, coral_units, coral_count)
+    local function _discover(component_system, fog_units, fog_count)
         local clouds = _clouds
-        local corals = _corals
-        local clouds_by_key = _clouds_by_key
+        local cloud_by_unit = _cloud_by_unit
         local cloud_count = 0
-        local coral_count_found = 0
 
         table_clear(clouds)
-        table_clear(corals)
-        table_clear(clouds_by_key)
-        table_clear(_cover)
-        _cover_revision = _cover_revision + 1
-        _cover_dirty = false
-        _cover_filled = false
-        _floor_wanted = false
         _holds_state = true
 
         for i = 1, fog_count do
@@ -301,120 +418,93 @@ return function(env)
 
             if _safe_unit_alive(unit) then
                 local components = component_system:get_components(unit, FOG_COMPONENT_NAME)
-                local component_count = #components
-                local component = components[component_count]
+                local component = components[#components]
 
                 if component ~= nil then
-                    local cloud = {
-                        unit = unit,
-                        component = component,
-                        text = "-",
-                        tintable = _fog_is_tintable(component_system, unit),
-                        active = false,
-                        warning = false,
-                        phase = "dormant",
-                        footprint = nil,
-                    }
+                    local cloud = cloud_by_unit[unit]
 
-                    cloud_count = cloud_count + 1
-                    clouds[cloud_count] = cloud
+                    if cloud == nil or cloud.component ~= component then
+                        cloud = {
+                            unit = unit,
+                            component = component,
+                            text = "-",
+                            slot = 0,
+                            readable = false,
+                            active = false,
+                            warning = false,
+                            warning_t = nil,
+                            phase = "dormant",
+                            host_entry = nil,
+                            min_x = 0,
+                            max_x = 0,
+                            min_y = 0,
+                            max_y = 0,
+                            min_z = 0,
+                            max_z = 0,
+                            sample_z = 0,
+                            block_z = 0,
+                            col0 = 0,
+                            col1 = -1,
+                            row0 = 0,
+                            row1 = -1,
+                            next_row = 0,
+                            footprint_done = false,
+                            runs = {},
+                            run_count = 0,
+                            cells = 0,
+                            samples = 0,
+                            steps = 0,
+                        }
 
-                    for c = 1, component_count do
-                        local key = _group_key(components[c], unit, "section")
+                        local ok, readable = pcall(_read_volume, component_system, cloud)
 
-                        if key ~= nil then
-                            local group = clouds_by_key[key]
+                        cloud.readable = ok and readable == true
 
-                            if group == nil then
-                                group = {}
-                                clouds_by_key[key] = group
-                            end
-
-                            group[#group + 1] = cloud
-
-                            if c == component_count then
-                                cloud.text = string_format("%d/%d", (key - key % GROUP_KEY_STRIDE) / GROUP_KEY_STRIDE,
-                                    key % GROUP_KEY_STRIDE)
-                            end
+                        if not ok then
+                            _log_failure("volume", readable)
                         end
                     end
+
+                    cloud.text = _group_text(component, unit)
+                    cloud_count = cloud_count + 1
+                    cloud.slot = cloud_count
+                    clouds[cloud_count] = cloud
                 end
             end
         end
 
-        for i = 1, coral_count do
-            local unit = coral_units[i]
-            local position = _safe_unit_position(unit)
+        table_clear(cloud_by_unit)
 
-            if position ~= nil then
-                local components = component_system:get_components(unit, CORAL_COMPONENT_NAME)
-                local component_count = #components
+        for i = 1, cloud_count do
+            local cloud = clouds[i]
 
-                if component_count > 0 then
-                    local linked = {}
-                    local linked_count = 0
-
-                    for c = 1, component_count do
-                        local key = _group_key(components[c], unit, "section_id")
-                        local group = key ~= nil and clouds_by_key[key] or nil
-
-                        for g = 1, group and #group or 0 do
-                            linked_count = linked_count + 1
-                            linked[linked_count] = group[g]
-                        end
-                    end
-
-                    coral_count_found = coral_count_found + 1
-                    corals[coral_count_found] = {
-                        unit = unit,
-                        components = components,
-                        component_count = component_count,
-                        clouds = linked,
-                        cloud_count = linked_count,
-                        position = position,
-                        point_id = CORAL_POINT_ID_PREFIX .. tostring(coral_count_found),
-                    }
-                end
-            end
+            cloud_by_unit[cloud.unit] = cloud
         end
 
         _cloud_count = cloud_count
-        _coral_count = coral_count_found
         _discovered_system = component_system
         _discovered_fog_count = fog_count
-        _discovered_coral_count = coral_count
+        _host_list = false
+        _footprints_pending = true
+        _warning_dirty = true
+        _active_dirty = true
         _logged_discovery = false
     end
 
     --- Writes what the discovery found; a summary, then one line per cloud with its volume and buff data.
-    -- Debug mode only, once per discovery. A cloud whose data cannot be read is written without it.
+    -- Debug mode only, once per discovery. A cloud whose buff data cannot be read is written without it.
     local function _log_discovery()
-        local tintable_count = 0
-        local unlinked_count = 0
+        local readable_count = 0
 
         for i = 1, _cloud_count do
-            if _clouds[i].tintable then
-                tintable_count = tintable_count + 1
+            if _clouds[i].readable then
+                readable_count = readable_count + 1
             end
         end
 
-        for i = 1, _coral_count do
-            if _corals[i].cloud_count == 0 then
-                unlinked_count = unlinked_count + 1
-            end
-        end
+        mod:info(string_format("[Radar] pox gas discovery | fog_units=%d clouds=%d readable=%d", _discovered_fog_count,
+            _cloud_count, readable_count))
 
-        mod:info(string_format(
-            "[Radar] pox gas discovery | fog_units=%d clouds=%d tintable=%d coral_units=%d corals=%d unlinked_corals=%d",
-            _discovered_fog_count,
-            _cloud_count,
-            tintable_count,
-            _discovered_coral_count,
-            _coral_count,
-            unlinked_count
-        ))
-
-        local unit_api = Unit
         local component_system = _discovered_system
 
         for i = 1, _cloud_count do
@@ -424,18 +514,12 @@ return function(env)
             local volume_text = "volume=false"
             local buff_text = "buff_volume=false"
 
+            if cloud.readable then
+                volume_text = string_format("volume=true size=%.1fx%.1f base=%.1f height=%.1f",
+                    cloud.max_x - cloud.min_x, cloud.max_y - cloud.min_y, cloud.min_z, cloud.max_z - cloud.min_z)
+            end
+
             pcall(function()
-                if unit_api.has_volume(unit, GAS_VOLUME_NAME) == true then
-                    local point_count = 0
-
-                    for _ in pairs(unit_api.volume_points(unit, GAS_VOLUME_NAME)) do
-                        point_count = point_count + 1
-                    end
-
-                    volume_text = string_format("volume=true points=%d height=%s", point_count,
-                        tostring(unit_api.volume_height and unit_api.volume_height(unit, GAS_VOLUME_NAME)))
-                end
-
                 local buff_volumes = component_system:get_components(unit, BUFF_VOLUME_COMPONENT_NAME)
                 local buff_volume = buff_volumes[#buff_volumes]
 
@@ -450,11 +534,11 @@ return function(env)
             end)
 
             mod:info(string_format(
-                "[Radar] pox gas cloud | cloud=%s index=%d pos=%s tintable=%s phase=%s %s %s",
+                "[Radar] pox gas cloud | cloud=%s index=%d pos=%s readable=%s phase=%s %s %s",
                 cloud.text,
                 i,
                 position and string_format("%.1f,%.1f,%.1f", position.x, position.y, position.z) or "-",
-                tostring(cloud.tintable),
+                tostring(cloud.readable),
                 cloud.phase,
                 volume_text,
                 buff_text
@@ -462,20 +546,62 @@ return function(env)
         end
     end
 
+    --- Links every cloud to the host's own record of it, where this machine runs the gas.
+    -- The mutator builds its cloud list once, on the host alone, and leaves out a cloud it found
+    -- no floor for, which then never starts. A cloud's record holds the warning's own timer. The
+    -- list is looked at again only when it is another table than the one linked, as after a
+    -- discovery.
+    -- tab: mutator the mission's Pox Gas mutator
+    local function _link_host(mutator)
+        local list = type(mutator) == "table" and rawget(mutator, "_alternating_gas_clouds") or nil
+
+        if type(list) ~= "table" then
+            list = nil
+        end
+
+        if list == _host_list then
+            return
+        end
+
+        _host_list = list
+
+        local clouds = _clouds
+
+        for i = 1, _cloud_count do
+            clouds[i].host_entry = nil
+        end
+
+        if list == nil then
+            return
+        end
+
+        local cloud_by_unit = _cloud_by_unit
+
+        for i = 1, #list do
+            local entry = list[i]
+            local unit = type(entry) == "table" and entry.cloud_unit or nil
+            local cloud = unit ~= nil and cloud_by_unit[unit] or nil
+
+            if cloud ~= nil then
+                cloud.host_entry = entry
+            end
+        end
+    end
+
     -- ----------------------------------------------------------------------------
-    -- Phases and coral markers
+    -- Phases
     -- ----------------------------------------------------------------------------
 
-    --- Reads every cloud's phase from its fog component and returns whether the floor cover has work.
+    --- Reads every cloud's phase from its fog component.
     -- A cloud is active while the game shows its fog, through its fade as well, and warns while
-    -- its low gas runs. A change of any active flag makes the cover rebuild. In debug mode each
-    -- phase change is written with the gameplay time.
+    -- its low gas runs. A changed flag makes the zone of that phase rebuild, and the time a
+    -- warning is first seen is kept for the indicator. In debug mode each phase change is written
+    -- with the gameplay time.
+    -- number: now gameplay time
     -- bool: debug_logs whether debug logs are on
-    -- treturn: bool whether a tintable cloud warns or is active
     -- treturn: bool whether a cloud's unit is gone, so the discovery has to run again
-    local function _read_phases(debug_logs)
+    local function _read_phases(now, debug_logs)
         local clouds = _clouds
-        local floor_work = false
         local unit_gone = false
 
         for i = 1, _cloud_count do
@@ -489,17 +615,18 @@ return function(env)
                 warning = not active and rawget(component, "_low_gas_created") == true
             else
                 unit_gone = true
+                cloud.readable = false
             end
 
             if active ~= cloud.active then
                 cloud.active = active
-                _cover_dirty = true
+                _active_dirty = true
             end
 
-            cloud.warning = warning
-
-            if cloud.tintable and (active or warning) then
-                floor_work = true
+            if warning ~= cloud.warning then
+                cloud.warning = warning
+                cloud.warning_t = warning and now or nil
+                _warning_dirty = true
             end
 
             if debug_logs then
@@ -514,105 +641,460 @@ return function(env)
                 if phase ~= cloud.phase then
                     cloud.phase = phase
                     mod:info(string_format("[Radar] pox gas phase | cloud=%s index=%d phase=%s t=%.2f", cloud.text, i,
-                        phase, _safe_gameplay_time() or 0))
+                        phase, now))
                 end
             end
         end
 
-        return floor_work, unit_gone
+        return unit_gone
     end
 
-    --- Tracks every coral as a radar point of the kind its phase gives.
-    -- Active while a cloud of its group is, warning while a cloud of its group or one of its own
-    -- components warns, and the plain kind otherwise. A coral whose unit is gone is left out.
-    local function _track_corals()
-        local corals = _corals
+    -- ----------------------------------------------------------------------------
+    -- Footprints
+    -- ----------------------------------------------------------------------------
 
-        for i = 1, _coral_count do
-            local coral = corals[i]
+    --- Samples a cloud's footprint a budget of cells further; run inside `pcall` by `_footprint_step`.
+    -- Every cell of a row is asked at its centre and at the middle of the volume's height, and
+    -- each stretch of cells inside becomes a run. Raises when the engine refuses the test.
+    -- tab: cloud cloud record
+    -- int: budget cells this call may sample before it finishes its row
+    -- treturn: int cells sampled
+    local function _sample_rows(cloud, budget)
+        local is_inside = Unit.is_point_inside_volume
+        local vector3 = Vector3
+        local unit = cloud.unit
+        local runs = cloud.runs
+        local n = cloud.run_count * 3
+        local cells = cloud.cells
+        local col0, col1 = cloud.col0, cloud.col1
+        local row, row1 = cloud.next_row, cloud.row1
+        local z = cloud.sample_z
+        local used = 0
 
-            if _safe_unit_alive(coral.unit) then
-                local kind = CORAL_KIND
-                local clouds = coral.clouds
-                local warning = false
+        while row <= row1 and used < budget do
+            local y = row + 0.5
+            local start = nil
 
-                for c = 1, coral.cloud_count do
-                    local cloud = clouds[c]
-
-                    if cloud.active then
-                        kind = CORAL_ACTIVE_KIND
-
-                        break
+            for col = col0, col1 do
+                if is_inside(unit, GAS_VOLUME_NAME, vector3(col + 0.5, y, z)) == true then
+                    if start == nil then
+                        start = col
                     end
-
-                    warning = warning or cloud.warning
+                elseif start ~= nil then
+                    runs[n + 1] = row
+                    runs[n + 2] = start
+                    runs[n + 3] = col - 1
+                    n = n + 3
+                    cells = cells + col - start
+                    start = nil
                 end
-
-                if kind == CORAL_KIND then
-                    local components = coral.components
-
-                    for c = 1, coral.component_count do
-                        warning = warning or rawget(components[c], "_low_gas_created") == true
-                    end
-
-                    if warning then
-                        kind = CORAL_WARNING_KIND
-                    end
-                end
-
-                _track_point(coral.point_id, kind, coral.position, POX_GAS_SOURCE)
             end
+
+            if start ~= nil then
+                runs[n + 1] = row
+                runs[n + 2] = start
+                runs[n + 3] = col1
+                n = n + 3
+                cells = cells + col1 - start + 1
+            end
+
+            used = used + col1 - col0 + 1
+            row = row + 1
+        end
+
+        cloud.run_count = n / 3
+        cloud.cells = cells
+        cloud.next_row = row
+        cloud.footprint_done = row > row1
+
+        return used
+    end
+
+    --- Advances a cloud's footprint and returns the cells it sampled.
+    -- A failing step switches the cloud off for the mission and is logged once in debug mode; a
+    -- finished footprint makes the zone of the cloud's phase rebuild and, in debug mode, writes
+    -- what it took.
+    -- tab: cloud cloud record
+    -- int: budget cells this call may sample
+    -- treturn: int cells sampled
+    local function _footprint_step(cloud, budget)
+        local ok, used = pcall(_sample_rows, cloud, budget)
+
+        if not ok then
+            cloud.readable = false
+            _log_failure("footprint", used)
+
+            return 0
+        end
+
+        cloud.samples = cloud.samples + used
+        cloud.steps = cloud.steps + 1
+
+        if cloud.footprint_done then
+            if cloud.warning then
+                _warning_dirty = true
+            end
+
+            if cloud.active then
+                _active_dirty = true
+            end
+
+            if _debug_logs_on() then
+                mod:info(string_format(
+                    "[Radar] pox gas footprint | cloud=%s index=%d cells=%d runs=%d samples=%d steps=%d",
+                    cloud.text, cloud.slot, cloud.cells, cloud.run_count, cloud.samples, cloud.steps))
+            end
+        end
+
+        return used
+    end
+
+    --- Advances the footprints still missing; the active clouds first, then the warning ones, then the rest.
+    -- The first two passes may use the larger budget, so a zone that is about to matter is known
+    -- within a scan or two, and the last pass the idle one.
+    local function _build_footprints()
+        local clouds = _clouds
+        local used = 0
+
+        for pass = 1, 3 do
+            local limit = pass == 3 and IDLE_SAMPLE_BUDGET or NEEDED_SAMPLE_BUDGET
+
+            if used >= limit then
+                return
+            end
+
+            for i = 1, _cloud_count do
+                local cloud = clouds[i]
+
+                if cloud.readable and not cloud.footprint_done
+                    and (pass == 3 or pass == 1 and cloud.active or pass == 2 and cloud.warning) then
+                    used = used + _footprint_step(cloud, limit - used)
+
+                    if used >= limit then
+                        return
+                    end
+                end
+            end
+        end
+
+        _footprints_pending = false
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Zones
+    -- ----------------------------------------------------------------------------
+
+    --- Rebuilds a zone as the union of the finished footprints of the clouds in its phase.
+    -- Every run of every such cloud is packed into one number. Sorted, the runs of a row follow
+    -- each other by their first column, so one walk joins those that touch on one level, cuts a
+    -- run that overlaps another level down to the cells past it, and turns each joined run into
+    -- a rectangle one row deep. A run that equals one of the row before, in columns and level,
+    -- makes that rectangle a row deeper instead. In debug mode a rebuild is written with what it
+    -- made.
+    -- tab: zone zone record
+    -- bool: want_warning whether the zone is the warning zone, of the clouds that warn
+    local function _rebuild_zone(zone, want_warning)
+        local clouds = _clouds
+        local keys = _scratch_keys
+        local count = 0
+        local cloud_total = 0
+
+        for slot = 1, _cloud_count < SLOT_STRIDE and _cloud_count or SLOT_STRIDE - 1 do
+            local cloud = clouds[slot]
+
+            if cloud.footprint_done and cloud.readable and (want_warning and cloud.warning
+                    or not want_warning and cloud.active) then
+                local runs = cloud.runs
+
+                cloud_total = cloud_total + 1
+
+                for r = 0, cloud.run_count * 3 - 3, 3 do
+                    local first = runs[r + 2]
+
+                    count = count + 1
+                    keys[count] = (((runs[r + 1] + COORDINATE_OFFSET) * COORDINATE_STRIDE + first + COORDINATE_OFFSET)
+                        * LENGTH_STRIDE + runs[r + 3] - first) * SLOT_STRIDE + slot
+                end
+            end
+        end
+
+        for k = count + 1, _scratch_key_count do
+            keys[k] = nil
+        end
+
+        _scratch_key_count = count
+
+        if count > 1 then
+            table_sort(keys)
+        end
+
+        local rects = zone.rects
+        local open = _scratch_open
+        local next_open = _scratch_next_open
+        local open_count = 0
+        local next_open_count = 0
+        local open_row = nil
+        local n = 0
+        local run_row = nil
+        local run_first = 0
+        local run_last = 0
+        local run_z = 0
+
+        for k = 1, count + 1 do
+            local key = keys[k]
+            local row = nil
+            local first = 0
+            local last = 0
+            local z = 0
+
+            if key ~= nil then
+                local slot = key % SLOT_STRIDE
+                local rest = (key - slot) / SLOT_STRIDE
+                local length = rest % LENGTH_STRIDE
+
+                rest = (rest - length) / LENGTH_STRIDE
+                first = rest % COORDINATE_STRIDE
+                row = (rest - first) / COORDINATE_STRIDE - COORDINATE_OFFSET
+                first = first - COORDINATE_OFFSET
+                last = first + length
+                z = clouds[slot].block_z
+            end
+
+            if row ~= nil and row == run_row and first <= run_last + 1
+                and z - run_z <= ZONE_HEIGHT_STEP and run_z - z <= ZONE_HEIGHT_STEP then
+                if last > run_last then
+                    run_last = last
+                end
+            elseif row == nil or row ~= run_row or last > run_last then
+                if run_row ~= nil then
+                    if run_row ~= open_row then
+                        if run_row - 1 == open_row then
+                            open, next_open = next_open, open
+                            open_count = next_open_count
+                        else
+                            open_count = 0
+                        end
+
+                        next_open_count = 0
+                        open_row = run_row
+                    end
+
+                    local x1 = run_last + 1
+                    local offset = nil
+
+                    for o = 1, open_count do
+                        local candidate = open[o]
+                        local dz = rects[candidate + 5] - run_z
+
+                        if rects[candidate + 1] == run_first and rects[candidate + 3] == x1
+                            and dz <= ZONE_HEIGHT_STEP and dz >= -ZONE_HEIGHT_STEP then
+                            offset = candidate
+
+                            break
+                        end
+                    end
+
+                    if offset ~= nil then
+                        rects[offset + 4] = run_row + 1
+                    else
+                        offset = n
+                        rects[n + 1] = run_first
+                        rects[n + 2] = run_row
+                        rects[n + 3] = x1
+                        rects[n + 4] = run_row + 1
+                        rects[n + 5] = run_z
+                        n = n + 5
+                    end
+
+                    next_open_count = next_open_count + 1
+                    next_open[next_open_count] = offset
+                end
+
+                if row ~= nil and row == run_row and first <= run_last then
+                    first = run_last + 1
+                end
+
+                run_row = row
+                run_first = first
+                run_last = last
+                run_z = z
+            end
+        end
+
+        local min_x, max_x = math_huge, -math_huge
+        local min_y, max_y = math_huge, -math_huge
+        local min_z, max_z = math_huge, -math_huge
+
+        for r = 0, n - 5, 5 do
+            local x0 = rects[r + 1]
+            local y0 = rects[r + 2]
+            local x1 = rects[r + 3]
+            local y1 = rects[r + 4]
+            local z = rects[r + 5]
+
+            if x0 < min_x then
+                min_x = x0
+            end
+
+            if x1 > max_x then
+                max_x = x1
+            end
+
+            if y0 < min_y then
+                min_y = y0
+            end
+
+            if y1 > max_y then
+                max_y = y1
+            end
+
+            if z < min_z then
+                min_z = z
+            end
+
+            if z > max_z then
+                max_z = z
+            end
+        end
+
+        _zone_rect_total = _zone_rect_total - zone.rect_count + n / 5
+        zone.rect_count = n / 5
+        zone.min_x = min_x
+        zone.max_x = max_x
+        zone.min_y = min_y
+        zone.max_y = max_y
+        zone.min_z = min_z
+        zone.max_z = max_z
+
+        if _debug_logs_on() then
+            mod:info(string_format("[Radar] pox gas zone | phase=%s clouds=%d runs=%d rectangles=%d t=%.2f",
+                want_warning and "warning" or "active", cloud_total, count, n / 5, _safe_gameplay_time() or 0))
         end
     end
 
-    --- Writes whether the game's own gas test holds at the Radar player's feet, whenever that changes.
-    -- Debug mode only. The test is the one the game runs for a unit, its position 0.1 m up against
-    -- the volume of every active cloud, so the line can be set against the gas effect on screen.
-    -- A test the engine refuses reads as outside, so the capture never costs the scan.
-    local function _log_exposure()
+    -- ----------------------------------------------------------------------------
+    -- Indicator
+    -- ----------------------------------------------------------------------------
+
+    --- Reads where the Radar player stands for the hazard indicator.
+    -- Only a cloud whose bounds hold the player is asked the game's own question, the player's
+    -- position `SAMPLE_HEIGHT` metres up against the volume, and only while it could raise the
+    -- state. Active gas ends the search. Inside warning gas the earliest end of a warning counts;
+    -- the host's own timer where a cloud has one, the first sight of the warning plus the game's
+    -- warning time otherwise. A dormant cloud the host never starts is not a hazard. Without a
+    -- usable Radar player the indicator hides, and a test the engine refuses switches that cloud
+    -- off. In debug mode a changed state is written.
+    -- number: now gameplay time
+    -- bool: debug_logs whether debug logs are on
+    local function _read_indicator(now, debug_logs)
         local radar_player = _radar_player()
         local position = radar_player.usable and radar_player.position or nil
-        local unit_api = Unit
-        local vector3 = Vector3
-        local exposure = "none"
+        local state = INDICATOR_HIDDEN
+        local activate_t = nil
+        local inside_text = "-"
+        local timer_text = "-"
 
-        if position ~= nil and unit_api and vector3 then
+        if position ~= nil then
+            local clouds = _clouds
+            local host_linked = _host_list ~= nil and _host_list ~= false
+            local x, y = position.x, position.y
+            local z = position.z + SAMPLE_HEIGHT
+            local point = nil
+
+            state = INDICATOR_SAFE
+
             for i = 1, _cloud_count do
-                local cloud = _clouds[i]
+                local cloud = clouds[i]
 
-                if cloud.active and cloud.tintable and _safe_unit_alive(cloud.unit) then
-                    local ok, inside = pcall(unit_api.is_point_inside_volume, cloud.unit, GAS_VOLUME_NAME,
-                        vector3(position.x, position.y, position.z + SAMPLE_HEIGHT))
+                if cloud.readable and x >= cloud.min_x and x <= cloud.max_x and y >= cloud.min_y and y <= cloud.max_y
+                    and z >= cloud.min_z and z <= cloud.max_z then
+                    local level = cloud.active and INDICATOR_ACTIVE or cloud.warning and INDICATOR_IMMINENT
+                        or (cloud.host_entry ~= nil or not host_linked) and INDICATOR_POTENTIAL or INDICATOR_HIDDEN
 
-                    if ok and inside == true then
-                        exposure = cloud.text
+                    if level > state or level == INDICATOR_IMMINENT and state == INDICATOR_IMMINENT then
+                        point = point or Vector3(x, y, z)
 
-                        break
+                        local ok, inside = pcall(Unit.is_point_inside_volume, cloud.unit, GAS_VOLUME_NAME, point)
+
+                        if not ok then
+                            cloud.readable = false
+                            _warning_dirty = true
+                            _active_dirty = true
+                            _log_failure("exposure", inside)
+                        elseif inside == true then
+                            if level == INDICATOR_IMMINENT then
+                                local entry = cloud.host_entry
+                                local remaining = entry ~= nil and entry.phase == "activating"
+                                    and entry.activating_timer or nil
+                                local cloud_t = (cloud.warning_t or now) + WARNING_DURATION
+                                local cloud_timer = "sight"
+
+                                if type(remaining) == "number" and remaining >= 0 then
+                                    cloud_t = now + remaining
+                                    cloud_timer = "host"
+                                end
+
+                                if activate_t == nil or cloud_t < activate_t then
+                                    activate_t = cloud_t
+                                    timer_text = cloud_timer
+                                    inside_text = cloud.text
+                                end
+                            else
+                                inside_text = cloud.text
+                            end
+
+                            state = level
+
+                            if level == INDICATOR_ACTIVE then
+                                break
+                            end
+                        end
                     end
                 end
             end
         end
 
-        if exposure ~= _logged_exposure then
-            _logged_exposure = exposure
-            mod:info(string_format("[Radar] pox gas exposure | inside=%s t=%.2f", exposure, _safe_gameplay_time() or 0))
+        _indicator_state = state
+        _indicator_activate_t = state == INDICATOR_IMMINENT and activate_t or 0
+
+        if debug_logs then
+            local line = state == INDICATOR_HIDDEN and "hidden" or INDICATOR_STATE_NAMES[state]
+
+            if state > INDICATOR_SAFE then
+                line = line .. " cloud=" .. inside_text
+            end
+
+            if line ~= _logged_indicator then
+                _logged_indicator = line
+                mod:info(string_format("[Radar] pox gas indicator | state=%s remaining=%s timer=%s t=%.2f", line,
+                    state == INDICATOR_IMMINENT and string_format("%.2f", activate_t - now) or "-",
+                    state == INDICATOR_IMMINENT and timer_text or "-", now))
+            end
         end
     end
 
+    -- ----------------------------------------------------------------------------
+    -- Scan
+    -- ----------------------------------------------------------------------------
+
     --- Runs one Pox Gas scan; inside `pcall` from `_scan_pox_gas`.
-    -- Stops before any discovery outside a Pox Gas mission and while both the coral markers and
-    -- the floor tint are off, dropping whatever an earlier scan held.
+    -- Stops before any discovery outside a Pox Gas mission and while both the floor zones and
+    -- the indicator are off, dropping whatever an earlier scan held. With the floor zones off no
+    -- footprint is sampled and the zones stay empty, and with the indicator off the player is
+    -- not tested.
     local function _scan()
-        if not _mission_has_pox_gas() then
+        local mutator = _pox_gas_mutator()
+
+        if mutator == nil then
             _drop_state()
 
             return
         end
 
-        local corals_enabled = _kind_enabled(CORAL_KIND)
         local floor_enabled = mod:get(FLOOR_SETTING_ID) ~= false
+        local indicator_enabled = mod:get(INDICATOR_SETTING_ID) ~= false
 
-        if not corals_enabled and not floor_enabled then
+        if not floor_enabled and not indicator_enabled then
             _drop_state()
 
             return
@@ -628,13 +1110,10 @@ return function(env)
         end
 
         local fog_units = get_units(component_system, FOG_COMPONENT_NAME)
-        local coral_units = get_units(component_system, CORAL_COMPONENT_NAME)
         local fog_count = #fog_units
-        local coral_count = #coral_units
 
-        if component_system ~= _discovered_system or fog_count ~= _discovered_fog_count
-            or coral_count ~= _discovered_coral_count then
-            _discover(component_system, fog_units, fog_count, coral_units, coral_count)
+        if component_system ~= _discovered_system or fog_count ~= _discovered_fog_count then
+            _discover(component_system, fog_units, fog_count)
         end
 
         local debug_logs = _debug_logs_on()
@@ -644,16 +1123,35 @@ return function(env)
             _log_discovery()
         end
 
-        local floor_work, unit_gone = _read_phases(debug_logs)
+        local now = _safe_gameplay_time() or 0
+        local unit_gone = _read_phases(now, debug_logs)
 
-        _floor_wanted = floor_enabled and floor_work
+        _link_host(mutator)
 
-        if corals_enabled then
-            _track_corals()
+        if floor_enabled then
+            if _footprints_pending then
+                _build_footprints()
+            end
+
+            if _warning_dirty then
+                _warning_dirty = false
+                _rebuild_zone(_warning_zone, true)
+            end
+
+            if _active_dirty then
+                _active_dirty = false
+                _rebuild_zone(_active_zone, false)
+            end
+        elseif _zone_rect_total > 0 then
+            _clear_zones()
+            _warning_dirty = true
+            _active_dirty = true
         end
 
-        if debug_logs then
-            _log_exposure()
+        if indicator_enabled then
+            _read_indicator(now, debug_logs)
+        else
+            _indicator_state = INDICATOR_HIDDEN
         end
 
         if unit_gone then
@@ -661,7 +1159,7 @@ return function(env)
         end
     end
 
-    --- Reads the mission's Pox Gas and tracks its corals; called on the droppable scan tick.
+    --- Reads the mission's Pox Gas; called on the droppable scan tick.
     -- A failure drops the state, rests the scan for `SCAN_FAILURE_COOLDOWN` seconds and is logged
     -- once in debug mode, so a changed game interface costs the feature and nothing else.
     function _scan_pox_gas()
@@ -681,7 +1179,7 @@ return function(env)
         end
     end
 
-    --- Clears every cloud, coral, footprint and log state for a new mission.
+    --- Clears every cloud, footprint, zone and log state for a new mission.
     function _reset_pox_gas_state()
         _holds_state = true
         _drop_state()
@@ -689,507 +1187,41 @@ return function(env)
         _last_logged_failure = nil
     end
 
-    -- ----------------------------------------------------------------------------
-    -- Footprints
-    -- ----------------------------------------------------------------------------
-
-    --- Returns whether a floor point lies in the gas volume being sampled, tested as the game tests a unit.
-    -- treturn: bool
-    local function _inside(x, y, z)
-        _sample_count = _sample_count + 1
-
-        return _sample_volume(_sample_unit, GAS_VOLUME_NAME, _sample_vector(x, y, z + SAMPLE_HEIGHT)) == true
-    end
-
-    --- Appends one inside piece, a triangle seen from above, to the pieces of the current triangle.
-    -- A piece without area to speak of, such as the sliver left where the boundary runs through a
-    -- corner, is dropped.
-    local function _add_piece(x1, y1, x2, y2, x3, y3)
-        local double_area = (x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)
-
-        if double_area < 0 then
-            double_area = -double_area
-        end
-
-        if double_area < MIN_PIECE_DOUBLE_AREA then
-            return
-        end
-
-        local pieces = _scratch_pieces
-        local n = _piece_count
-
-        pieces[n + 1] = x1
-        pieces[n + 2] = y1
-        pieces[n + 3] = x2
-        pieces[n + 4] = y2
-        pieces[n + 5] = x3
-        pieces[n + 6] = y3
-        _piece_count = n + 6
-        _piece_double_area = _piece_double_area + double_area
-    end
-
-    --- Returns where the volume's boundary crosses the edge from an inside point to an outside point.
-    -- Halves the edge `BISECT_STEPS` times, sampling along it at the edge's own height, and
-    -- answers the middle of what is left. When no sample past the inside point lies inside, the
-    -- boundary runs through that point, and the point itself is the crossing.
-    -- treturn: number x of the crossing
-    -- treturn: number y of the crossing
-    local function _crossing(inside_x, inside_y, inside_z, outside_x, outside_y, outside_z)
-        local low = 0
-        local high = 1
-
-        for _ = 1, BISECT_STEPS do
-            local middle = (low + high) * 0.5
-
-            if _inside(inside_x + (outside_x - inside_x) * middle, inside_y + (outside_y - inside_y) * middle,
-                    inside_z + (outside_z - inside_z) * middle) then
-                low = middle
-            else
-                high = middle
-            end
-        end
-
-        if low == 0 then
-            return inside_x, inside_y
-        end
-
-        local f = (low + high) * 0.5
-
-        return inside_x + (outside_x - inside_x) * f, inside_y + (outside_y - inside_y) * f
-    end
-
-    --- Adds the inside part of a triangle with one corner inside; the corner and its two crossings.
-    local function _add_corner_piece(inside_x, inside_y, inside_z, x2, y2, z2, x3, y3, z3)
-        local cross2_x, cross2_y = _crossing(inside_x, inside_y, inside_z, x2, y2, z2)
-        local cross3_x, cross3_y = _crossing(inside_x, inside_y, inside_z, x3, y3, z3)
-
-        _add_piece(inside_x, inside_y, cross2_x, cross2_y, cross3_x, cross3_y)
-    end
-
-    --- Adds the inside part of a triangle with one corner outside; the two inside corners and their crossings.
-    local function _add_edge_pieces(outside_x, outside_y, outside_z, x2, y2, z2, x3, y3, z3)
-        local cross2_x, cross2_y = _crossing(x2, y2, z2, outside_x, outside_y, outside_z)
-        local cross3_x, cross3_y = _crossing(x3, y3, z3, outside_x, outside_y, outside_z)
-
-        _add_piece(x2, y2, x3, y3, cross3_x, cross3_y)
-        _add_piece(x2, y2, cross3_x, cross3_y, cross2_x, cross2_y)
-    end
-
-    --- Classifies one triangle against the gas volume and collects its inside pieces.
-    -- A triangle with an edge over the leaf length is split into four at its edge midpoints and
-    -- each part classified in turn; four whole parts make a whole triangle again. A leaf is whole
-    -- or empty by its corners, and with mixed corners its inside part is cut off along the two
-    -- crossings. A whole triangle adds no piece; its caller does when a sibling is not whole.
-    -- treturn: int `COVER_ALL`, `COVER_SOME` or `COVER_NONE`
-    local function _classify(x1, y1, z1, in1, x2, y2, z2, in2, x3, y3, z3, in3, depth)
-        local dx = x2 - x1
-        local dy = y2 - y1
-        local dz = z2 - z1
-        local longest = dx * dx + dy * dy + dz * dz
-
-        dx = x3 - x2
-        dy = y3 - y2
-        dz = z3 - z2
-
-        local edge = dx * dx + dy * dy + dz * dz
-
-        if edge > longest then
-            longest = edge
-        end
-
-        dx = x1 - x3
-        dy = y1 - y3
-        dz = z1 - z3
-        edge = dx * dx + dy * dy + dz * dz
-
-        if edge > longest then
-            longest = edge
-        end
-
-        if longest > LEAF_EDGE_SQ and depth < MAX_SPLIT_DEPTH then
-            local x12, y12, z12 = (x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5
-            local x23, y23, z23 = (x2 + x3) * 0.5, (y2 + y3) * 0.5, (z2 + z3) * 0.5
-            local x31, y31, z31 = (x3 + x1) * 0.5, (y3 + y1) * 0.5, (z3 + z1) * 0.5
-            local in12 = _inside(x12, y12, z12)
-            local in23 = _inside(x23, y23, z23)
-            local in31 = _inside(x31, y31, z31)
-            local next_depth = depth + 1
-            local part1 = _classify(x1, y1, z1, in1, x12, y12, z12, in12, x31, y31, z31, in31, next_depth)
-            local part2 = _classify(x12, y12, z12, in12, x2, y2, z2, in2, x23, y23, z23, in23, next_depth)
-            local part3 = _classify(x31, y31, z31, in31, x23, y23, z23, in23, x3, y3, z3, in3, next_depth)
-            local part4 = _classify(x12, y12, z12, in12, x23, y23, z23, in23, x31, y31, z31, in31, next_depth)
-
-            if part1 == COVER_ALL and part2 == COVER_ALL and part3 == COVER_ALL and part4 == COVER_ALL then
-                return COVER_ALL
-            end
-
-            if part1 == COVER_NONE and part2 == COVER_NONE and part3 == COVER_NONE and part4 == COVER_NONE then
-                return COVER_NONE
-            end
-
-            if part1 == COVER_ALL then
-                _add_piece(x1, y1, x12, y12, x31, y31)
-            end
-
-            if part2 == COVER_ALL then
-                _add_piece(x12, y12, x2, y2, x23, y23)
-            end
-
-            if part3 == COVER_ALL then
-                _add_piece(x31, y31, x23, y23, x3, y3)
-            end
-
-            if part4 == COVER_ALL then
-                _add_piece(x12, y12, x23, y23, x31, y31)
-            end
-
-            return COVER_SOME
-        end
-
-        if in1 then
-            if in2 then
-                if in3 then
-                    return COVER_ALL
-                end
-
-                _add_edge_pieces(x3, y3, z3, x1, y1, z1, x2, y2, z2)
-            elseif in3 then
-                _add_edge_pieces(x2, y2, z2, x3, y3, z3, x1, y1, z1)
-            else
-                _add_corner_piece(x1, y1, z1, x2, y2, z2, x3, y3, z3)
-            end
-        elseif in2 then
-            if in3 then
-                _add_edge_pieces(x1, y1, z1, x2, y2, z2, x3, y3, z3)
-            else
-                _add_corner_piece(x2, y2, z2, x3, y3, z3, x1, y1, z1)
-            end
-        elseif in3 then
-            _add_corner_piece(x3, y3, z3, x1, y1, z1, x2, y2, z2)
-        else
-            return COVER_NONE
-        end
-
-        return COVER_SOME
-    end
-
-    --- Lists the navmesh triangles that can touch a cloud's volume, seen from above.
-    -- The volume's points give its horizontal bounds, and a triangle is a candidate when its
-    -- bounding circle reaches into them at any height; the samples decide the height. Raises when
-    -- the unit or its volume points are gone.
-    -- tab: cloud cloud record
-    -- tab: geometry navmesh geometry buffers
-    -- tab: footprint footprint being built
-    local function _collect_candidates(cloud, geometry, footprint)
-        local unit = cloud.unit
-
-        if not _safe_unit_alive(unit) then
-            error("the fog unit is gone")
-        end
-
-        local min_x, max_x = math_huge, -math_huge
-        local min_y, max_y = math_huge, -math_huge
-
-        for _, point in pairs(Unit.volume_points(unit, GAS_VOLUME_NAME)) do
-            local x, y = point.x, point.y
-
-            if x < min_x then
-                min_x = x
-            end
-
-            if x > max_x then
-                max_x = x
-            end
-
-            if y < min_y then
-                min_y = y
-            end
-
-            if y > max_y then
-                max_y = y
-            end
-        end
-
-        if min_x > max_x then
-            error("the gas volume has no points")
-        end
-
-        local half_x = (max_x - min_x) * 0.5
-        local half_y = (max_y - min_y) * 0.5
-        local bucket_count = mod:get_navmesh_nearby_buckets(min_x + half_x, min_y + half_y,
-            math_sqrt(half_x * half_x + half_y * half_y) + geometry.max_radius, _scratch_buckets)
-        local mid_x, mid_y, radius = geometry.mid_x, geometry.mid_y, geometry.radius
-        local candidates = footprint.candidates
-        local count = 0
-
-        for b = 1, bucket_count do
-            local bucket = _scratch_buckets[b]
-
-            for j = 1, #bucket do
-                local i = bucket[j]
-                local x = mid_x[i]
-                local y = mid_y[i]
-                local reach = radius[i]
-
-                if x + reach >= min_x and x - reach <= max_x and y + reach >= min_y and y - reach <= max_y then
-                    count = count + 1
-                    candidates[count] = i
-                end
-            end
-        end
-
-        footprint.candidate_count = count
-    end
-
-    --- Classifies a cloud's candidate triangles until the sample budget is used up or none are left.
-    -- Whole triangles go into the footprint's `full` list and cut ones into `partial` with their
-    -- pieces. Raises when the unit is gone or the engine refuses the test.
-    -- tab: cloud cloud record
-    -- tab: geometry navmesh geometry buffers
-    -- tab: footprint footprint being built
-    -- int: budget samples this call may still take
-    local function _classify_candidates(cloud, geometry, footprint, budget)
-        local unit = cloud.unit
-
-        if not _safe_unit_alive(unit) then
-            error("the fog unit is gone")
-        end
-
-        _sample_volume = Unit.is_point_inside_volume
-        _sample_vector = Vector3
-        _sample_unit = unit
-
-        local ax, ay, az = geometry.ax, geometry.ay, geometry.az
-        local bx, by, bz = geometry.bx, geometry.by, geometry.bz
-        local cx, cy, cz = geometry.cx, geometry.cy, geometry.cz
-        local candidates = footprint.candidates
-        local candidate_count = footprint.candidate_count
-        local cursor = footprint.cursor
-        local limit = _sample_count + budget
-
-        while cursor < candidate_count and _sample_count < limit do
-            cursor = cursor + 1
-
-            local i = candidates[cursor]
-            local x1, y1, z1 = ax[i], ay[i], az[i]
-            local x2, y2, z2 = bx[i], by[i], bz[i]
-            local x3, y3, z3 = cx[i], cy[i], cz[i]
-
-            _piece_count = 0
-            _piece_double_area = 0
-
-            local covered = _classify(x1, y1, z1, _inside(x1, y1, z1), x2, y2, z2, _inside(x2, y2, z2),
-                x3, y3, z3, _inside(x3, y3, z3), 0)
-
-            if covered == COVER_ALL then
-                local full_count = footprint.full_count + 1
-
-                footprint.full_count = full_count
-                footprint.full[full_count] = i
-            elseif covered == COVER_SOME and _piece_count > 0 then
-                local pieces = { n = _piece_count, area = _piece_double_area * 0.5 }
-                local partial_count = footprint.partial_count + 1
-
-                for p = 1, _piece_count do
-                    pieces[p] = _scratch_pieces[p]
-                end
-
-                footprint.partial_count = partial_count
-                footprint.partial_index[partial_count] = i
-                footprint.partial_pieces[partial_count] = pieces
-            end
-        end
-
-        footprint.cursor = cursor
-        footprint.done = cursor >= candidate_count
-    end
-
-    --- Builds a cloud's footprint a budget of samples further and returns the samples left over.
-    -- The first call lists the candidates. A failing step switches the cloud's tint off for the
-    -- mission and is logged once in debug mode; a finished footprint makes the cover rebuild and,
-    -- in debug mode, writes what it took.
-    -- tab: cloud cloud record
-    -- tab: geometry navmesh geometry buffers
-    -- int: budget samples this call may take
-    -- treturn: int samples left
-    local function _build_step(cloud, geometry, budget)
-        local footprint = cloud.footprint
-        local ok, failure = true, nil
-
-        if footprint == nil then
-            footprint = {
-                done = false,
-                candidates = {},
-                candidate_count = 0,
-                cursor = 0,
-                full = {},
-                full_count = 0,
-                partial_index = {},
-                partial_pieces = {},
-                partial_count = 0,
-                samples = 0,
-                steps = 0,
-            }
-            cloud.footprint = footprint
-            ok, failure = pcall(_collect_candidates, cloud, geometry, footprint)
-        end
-
-        local samples_before = _sample_count
-
-        if ok then
-            ok, failure = pcall(_classify_candidates, cloud, geometry, footprint, budget)
-        end
-
-        local used = _sample_count - samples_before
-
-        _sample_unit = nil
-
-        if not ok then
-            cloud.tintable = false
-            cloud.footprint = nil
-            _cover_dirty = true
-            _log_failure("footprint", failure)
-
-            return budget - used
-        end
-
-        footprint.samples = footprint.samples + used
-        footprint.steps = footprint.steps + 1
-
-        if footprint.done then
-            _cover_dirty = true
-
-            if _debug_logs_on() then
-                mod:info(string_format(
-                    "[Radar] pox gas footprint | cloud=%s candidates=%d full=%d partial=%d samples=%d steps=%d",
-                    cloud.text,
-                    footprint.candidate_count,
-                    footprint.full_count,
-                    footprint.partial_count,
-                    footprint.samples,
-                    footprint.steps
-                ))
-            end
-        end
-
-        return budget - used
-    end
-
-    --- Rebuilds the cover as the union of the finished footprints of the active clouds.
-    -- A triangle whole in any footprint is whole. A triangle cut by one footprint takes that
-    -- footprint's pieces, and one cut by several takes the pieces that cover the most of it, so
-    -- no part is tinted twice and clouds that end on one line, as neighbouring volumes do, tint
-    -- up to that line. Where two clouds cut one triangle from different sides, the smaller part
-    -- stays untinted, less than a triangle.
-    local function _rebuild_cover()
-        local cover = _cover
-        local clouds = _clouds
-        local filled = false
-
-        table_clear(cover)
-
-        for i = 1, _cloud_count do
-            local cloud = clouds[i]
-            local footprint = cloud.footprint
-
-            if cloud.active and cloud.tintable and footprint ~= nil and footprint.done then
-                local full = footprint.full
-
-                for k = 1, footprint.full_count do
-                    cover[full[k]] = true
-                end
-
-                filled = filled or footprint.full_count > 0 or footprint.partial_count > 0
-            end
-        end
-
-        for i = 1, _cloud_count do
-            local cloud = clouds[i]
-            local footprint = cloud.footprint
-
-            if cloud.active and cloud.tintable and footprint ~= nil and footprint.done then
-                local partial_index = footprint.partial_index
-                local partial_pieces = footprint.partial_pieces
-
-                for k = 1, footprint.partial_count do
-                    local index = partial_index[k]
-                    local covered = cover[index]
-
-                    if covered == nil or covered ~= true and partial_pieces[k].area > covered.area then
-                        cover[index] = partial_pieces[k]
-                    end
-                end
-            end
-        end
-
-        _cover_filled = filled
-        _cover_dirty = false
-        _cover_revision = _cover_revision + 1
-    end
-
-    --- Advances the footprints of the clouds that need one, the active ones before the warning ones.
-    -- tab: geometry navmesh geometry buffers
-    local function _build_footprints(geometry)
-        local clouds = _clouds
-        local budget = SAMPLE_BUDGET
-
-        for pass = 1, 2 do
-            for i = 1, _cloud_count do
-                local cloud = clouds[i]
-
-                if cloud.tintable and (pass == 1 and cloud.active or pass == 2 and cloud.warning) then
-                    local footprint = cloud.footprint
-
-                    if footprint == nil or not footprint.done then
-                        budget = _build_step(cloud, geometry, budget)
-
-                        if budget <= 0 then
-                            return
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    --- Returns which Live scan triangles lie in active Pox Gas, for the navmesh renderer's tint.
-    -- Called on every Live scan draw, and answers nil at once unless the floor tint is on and a
-    -- tintable cloud warns or is active. Otherwise it drops the footprints of another geometry
-    -- revision, advances the footprints still being built by one budget of samples and, when a
-    -- cloud switched or a footprint finished, rebuilds the cover.
-    -- tab: geometry navmesh geometry buffers the triangle indices refer to
-    -- treturn: ?tab map from triangle index to true, for a whole triangle, or to its inside
-    --   pieces, a flat list of `n` numbers, six per piece (x and y of three corners in world
-    --   space), with their `area`; nil while no floor is covered
-    -- treturn: ?int cover revision, which grows whenever the map changes
-    function mod:get_pox_gas_floor_cover(geometry)
-        if not _floor_wanted then
+    --- Returns the Pox Gas zones to draw, for the patch renderer.
+    -- Called on every radar draw, and answers nil at once while neither zone has a rectangle.
+    -- The list and its zones belong to this module and are only to be read.
+    -- treturn: ?tab the warning zone and the active zone, each with its `family`, `faint`,
+    --   `rects`, `rect_count` and bounds, like a hazard patch
+    -- treturn: ?int number of zones
+    function mod:get_pox_gas_patches()
+        if _zone_rect_total <= 0 then
             return nil, nil
         end
 
-        local revision = geometry.revision
+        return _zones, 2
+    end
 
-        if geometry ~= _footprint_geometry or revision ~= _footprint_revision then
-            for i = 1, _cloud_count do
-                _clouds[i].footprint = nil
-            end
+    --- Returns the state of the Pox Gas hazard indicator, for the indicator's draw.
+    -- Called on every radar draw, and answers nil at once outside a Pox Gas mission, with the
+    -- indicator switched off and without a usable Radar player. The gameplay clock is only asked
+    -- while a warning runs.
+    -- treturn: ?int state; 1 safe, 2 inside a zone whose gas is off, 3 inside a zone that warns,
+    --   4 inside active gas
+    -- treturn: ?number seconds until the gas around the player turns harmful, in state 3; it
+    --   can pass zero on a client, where the time is counted from the first sight of the warning
+    -- treturn: ?number the game's full warning time in seconds
+    function mod:get_pox_gas_indicator()
+        local state = _indicator_state
 
-            _footprint_geometry = geometry
-            _footprint_revision = revision
-            _cover_dirty = true
+        if state == INDICATOR_HIDDEN then
+            return nil, nil, nil
         end
 
-        _build_footprints(geometry)
-
-        if _cover_dirty then
-            _rebuild_cover()
+        if state ~= INDICATOR_IMMINENT then
+            return state, 0, WARNING_DURATION
         end
 
-        if not _cover_filled then
-            return nil, nil
-        end
-
-        return _cover, _cover_revision
+        return state, _indicator_activate_t - (_safe_gameplay_time() or _indicator_activate_t), WARNING_DURATION
     end
 
     -- ----------------------------------------------------------------------------
@@ -1199,7 +1231,7 @@ return function(env)
     local previous_on_disabled = mod.on_disabled
 
     --- DMF callback, chained after any previously installed handler; drops the gas state.
-    -- Radar's update stops while it is disabled, so nothing else would clear a cover left behind.
+    -- Radar's update stops while it is disabled, so nothing else would clear zones left behind.
     -- param: ... DMF arguments, forwarded to the previous handler
     mod.on_disabled = function(...)
         if previous_on_disabled then

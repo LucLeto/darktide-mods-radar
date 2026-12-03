@@ -14,7 +14,7 @@
 -- `_kind_enabled`, the range predicates and distance helpers, and most of the radar `mod`
 -- API. Relies on the registries from `Radar_enemy_definitions.lua`, the runtime helpers,
 -- and at call time on the feature modules installed after it (players, pickups, mission
--- objectives, expeditions, events and Pox Gas), whose scans and resets it drives.
+-- objectives, expeditions, events, Pox Gas and hazard patches), whose scans and resets it drives.
 -- module: Radar_tracking
 -- author: LucLeto
 return function(env)
@@ -1192,10 +1192,6 @@ return function(env)
             return false
         end
 
-        if POX_GAS_MARKER_KINDS[kind] then
-            return false
-        end
-
         if SAFEROUTE_MARKER_KINDS[kind] then
             return false
         end
@@ -1318,10 +1314,6 @@ return function(env)
             return true
         end
 
-        if POX_GAS_MARKER_KINDS[kind] then
-            return true
-        end
-
         if not _is_enemy_kind(kind) then
             return false
         end
@@ -1368,6 +1360,7 @@ return function(env)
         "draw_layout",
         "draw_frame",
         "draw_geometry",
+        "draw_hazards",
         "draw_markers",
         "draw_marker_project",
         "draw_marker_visual",
@@ -1382,6 +1375,7 @@ return function(env)
         "draw_geometry_selected",
         "draw_geometry_in_shape",
         "draw_geometry_triangles",
+        "draw_hazard_triangles",
     }
     --- Timings the HUD adds up over several stretches of one draw and records once per draw.
     -- The radar frame is drawn before and after the map geometry, and each marker step runs
@@ -1389,6 +1383,7 @@ return function(env)
     local PROFILE_ACCUMULATED_NAMES = {
         "draw_frame",
         "draw_geometry",
+        "draw_hazards",
         "draw_marker_project",
         "draw_marker_visual",
         "draw_marker_brackets",
@@ -1804,7 +1799,7 @@ return function(env)
             _profile_value_text(metrics.scan_tracked)
         ))
         mod:info(string_format(
-            "[Radar] profile draw | draws/s=%.1f total_ms=%s gate_ms=%s setup_ms=%s cache_ms=%s cache_refreshes/s=%.2f layout_ms=%s frame_ms=%s geometry_ms=%s markers_ms=%s overlays_ms=%s highlights_ms=%s finish_ms=%s drawn=%s geometry_selected=%s geometry_in_shape=%s geometry_triangles=%s",
+            "[Radar] profile draw | draws/s=%.1f total_ms=%s gate_ms=%s setup_ms=%s cache_ms=%s cache_refreshes/s=%.2f layout_ms=%s frame_ms=%s geometry_ms=%s markers_ms=%s overlays_ms=%s highlights_ms=%s finish_ms=%s drawn=%s geometry_selected=%s geometry_in_shape=%s geometry_triangles=%s hazards_ms=%s hazard_triangles=%s",
             metrics.draw_total.count / window_s,
             _profile_timing_text(metrics.draw_total, 1),
             _profile_timing_text(metrics.draw_gate, 1),
@@ -1821,7 +1816,9 @@ return function(env)
             _profile_value_text(metrics.draw_markers_drawn),
             _profile_value_text(metrics.draw_geometry_selected),
             _profile_value_text(metrics.draw_geometry_in_shape),
-            _profile_value_text(metrics.draw_geometry_triangles)
+            _profile_value_text(metrics.draw_geometry_triangles),
+            _profile_timing_text(metrics.draw_hazards, 1),
+            _profile_value_text(metrics.draw_hazard_triangles)
         ))
 
         local drawn = metrics.draw_markers_drawn.total
@@ -2195,7 +2192,6 @@ return function(env)
                     kind == "location_attention" or
                     kind == "location_ping" or
                     kind == "location_threat" or
-                    POX_GAS_MARKER_KINDS[kind] == true or
                     SAFEROUTE_MARKER_KINDS[kind] == true or
                     RESPAWN_MARKER_KINDS[kind] == true
                 priority_target_cache[kind] = is_priority_target
@@ -2848,6 +2844,7 @@ return function(env)
             _scan_respawn_rewind_markers()
             _scan_safe_route_markers()
             _scan_pox_gas()
+            _scan_hazard_patches()
         end
 
         if profile_mark then
@@ -2915,6 +2912,7 @@ return function(env)
         _reset_safe_route_state()
         _reset_pox_gas_state()
         _reset_liquid_area_state()
+        _reset_hazard_patch_state()
         _reset_highlight_outlines()
         mod._overview_mode_active = false
         mod._overview_zoom_range = _normalize_overview_zoom_range(mod:get("overview_zoom_range"))
