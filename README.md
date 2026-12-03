@@ -302,7 +302,7 @@ Standing in a gas zone while its gas builds up, on a square radar without map ge
 Outside a zone the plate is dark and inside one it is filled, so safe and unsafe read apart without color. Each state has its own color picker under the option.
 
 <p>
-  <img src="doc/img/pox_gas_indicator_safe.png" width="80" alt="The indicator beside the radar's corner outside the gas: an off-white frame and coral on a dark plate" />
+  <img src="doc/img/pox_gas_indicator_safe.png" width="80" alt="The indicator outside the gas: an off-white frame and coral on a dark plate" />
   <img src="doc/img/pox_gas_indicator_potential.png" width="80" alt="The indicator inside a zone whose gas is off: a dark coral on a yellow plate" />
   <img src="doc/img/pox_gas_indicator_imminent.png" width="80" alt="The indicator inside a zone whose gas warns, on its red turn" />
   <img src="doc/img/pox_gas_indicator_active.png" width="80" alt="The indicator inside gas that hurts: a dark coral on a green plate" />
