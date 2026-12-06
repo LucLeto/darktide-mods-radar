@@ -1,0 +1,1050 @@
+--- Hazard zones on the radar; the Karnak Twins' mines, Voltaic Storm strikes, Dust Vortices and barrel blasts.
+-- Each of these hazards hurts, throws or slows a player within a circle around a point. This
+-- module finds them and keeps one zone per hazard, with its centre, its radii and its timings;
+-- `ui/Radar_hazard_patch_renderer.lua` draws every zone as filled discs and outlines on the radar
+-- floor, cut to the radar's shape, with an icon in its middle.
+--
+-- A Karnak Twins' mine is a projectile. It arms a few seconds after it lands, then waits for a
+-- player within its trigger radius and blasts a short fuse later. A client holds only the mine's
+-- effect extension, which keeps nothing of either step, so one hook on the projectile effects
+-- records a mine's impact and fuse as the game plays them, on the host and on a client alike. On
+-- the host the mine's own damage extension then gives the exact arming and fuse times. Radii and
+-- times come from the mine's projectile template.
+--
+-- A Voltaic Storm strike is an entry of an Expedition event, which every machine runs from the
+-- same seed. Only the strikes the game warns of with its own decal are drawn, from the moment the
+-- decal shows until the bolt lands, with the decal's radius from the event's settings.
+--
+-- A Dust Vortex is a minion whose vortex extension, on the host and on a client, keeps its
+-- position, its grab and pull radii and whether it is active; its slow radius is in its template.
+--
+-- A barrel's state and content are kept by its hazard prop extension on every machine. Its blast
+-- radius is the radius of the game's explosion template for its content. Its fuse runs on the host
+-- only, so a client counts it from the moment it sees the barrel triggered. A barrel's marker
+-- reads the end of that fuse through `_hazard_barrel_fuse_end_t`, and its outline flashes over the
+-- fuse with the marker, as a mine's does over its own. The blast outline belongs to the
+-- marker; each barrel kind has its own blast zone option under its marker option, and a barrel
+-- whose marker is not shown, switched off or untagged while only tagged items are, has no outline.
+--
+-- The scan reads plain fields on every radar scan, the mines and the barrels on the droppable tick
+-- only, and creates a table only for a hazard it sees for the first time.
+--
+-- Installer module, installed with the feature modules into Radar's shared runtime environment
+-- (see `Radar.lua`). Contributes `_scan_hazard_zones`, `_reset_hazard_zone_state` and
+-- `_hazard_barrel_fuse_end_t`, the `mod` method `get_hazard_zones` for the patch renderer, the
+-- hook on `ProjectileFxExtension.start_fx`, and chains `mod.on_disabled`. Relies on
+-- `_safe_extension_system`, `_safe_unit_alive`, `_safe_unit_position`, `_safe_gameplay_time`,
+-- `_safe_game_mode`, `_safe_game_mode_name` and `_vector3_components` from
+-- `Radar_runtime_helpers.lua`, on `_hazard_prop_position` from `Radar_pickups.lua`, on
+-- `_kind_enabled` and `mod:get_show_only_tagged_items` from `Radar_tracking.lua` and on
+-- `_marked_by_player_slot_for_unit` from `Radar_players.lua`.
+-- module: Radar_hazard_zones
+-- author: LucLeto
+return function(env)
+    setfenv(1, env)
+
+    local mod = mod
+    local pairs = pairs
+    local pcall = pcall
+    local rawget = rawget
+    local require = require
+    local tostring = tostring
+    local type = type
+    local math_huge = math.huge
+    local string_format = string.format
+
+    local table_clear = table.clear or function(t)
+        for k in pairs(t) do
+            t[k] = nil
+        end
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Constants
+    -- ----------------------------------------------------------------------------
+
+    --- Zone kinds; the index a zone carries, which the patch renderer turns into its shapes, icon and colour.
+    -- A barrel whose content is not known yet, or holds no blast, carries `KIND_NO_BLAST` and is
+    -- never handed to the renderer.
+    local KIND_NO_BLAST = 0
+    local KIND_MINE = 1
+    local KIND_STRIKE = 2
+    local KIND_VORTEX = 3
+    local KIND_EXPLOSIVE_BARREL = 4
+    local KIND_FIRE_BARREL = 5
+    local KIND_NAMES = { "mine", "strike", "vortex", "explosive_barrel", "fire_barrel" }
+
+    --- The projectile templates of the Karnak Twins' mines; the Twins' own and the same mine a Havoc mutator drops.
+    local MINE_TEMPLATES = {
+        twin_grenade = true,
+        mutator_pestilent_bauble_projectile = true,
+    }
+
+    --- The game's values of 1.13.4, used where a template cannot be read.
+    -- A mine triggers for a player within 2 m, arms 3 s after its first impact, blasts 1 s after
+    -- its trigger and hurts within 3 m. A strike hurts within 5 m. A vortex grabs within 3 m, pulls
+    -- within 8 m and slows within 14 m. An explosive barrel blasts within 6 m, a fire barrel 5 m.
+    local DEFAULT_MINE_TRIGGER_RADIUS = 2
+    local DEFAULT_MINE_BLAST_RADIUS = 3
+    local DEFAULT_MINE_ARM_TIME = 3
+    local DEFAULT_MINE_FUSE_TIME = 1
+    local DEFAULT_STRIKE_RADIUS = 5
+    local DEFAULT_VORTEX_GRAB_RADIUS = 3
+    local DEFAULT_VORTEX_PULL_RADIUS = 8
+    local DEFAULT_VORTEX_SLOW_RADIUS = 14
+    local DEFAULT_EXPLOSIVE_BARREL_RADIUS = 6
+    local DEFAULT_FIRE_BARREL_RADIUS = 5
+
+    --- Seconds from a barrel's trigger to its blast; the game keeps the value in a local of the barrel's extension.
+    local BARREL_FUSE_TIME = 3
+
+    --- Seconds a mine stays drawn past the end of its fuse, so a client's late count never hides it before it blasts.
+    local MINE_BLAST_GRACE = 0.25
+
+    --- The extension systems read, and the game module with the barrels' explosion templates.
+    local PROJECTILE_DAMAGE_SYSTEM_NAME = "projectile_damage_system"
+    local VORTEX_SYSTEM_NAME = "minion_vortex_system"
+    local HAZARD_PROP_SYSTEM_NAME = "hazard_prop_system"
+    local HAZARD_PROP_SETTINGS_PATH = "scripts/settings/hazard_prop/hazard_prop_settings"
+
+    --- The marker kind and the blast zone option of each barrel kind, and the option's values for
+    -- no outline and for one around every barrel. Every other value, the default among them, draws
+    -- the outline while a barrel's fuse runs.
+    local EXPLOSIVE_BARREL_MARKER_KIND = "hazard_explosive_barrel"
+    local FIRE_BARREL_MARKER_KIND = "hazard_fire_barrel"
+    local EXPLOSIVE_BLAST_SETTING_ID = "explosive_barrel_blast_zone"
+    local FIRE_BLAST_SETTING_ID = "fire_barrel_blast_zone"
+    local BARREL_OUTLINE_OFF = "off"
+    local BARREL_OUTLINE_ALWAYS = "always"
+
+    --- Seconds the scan rests after a failure before it tries again.
+    local SCAN_FAILURE_COOLDOWN = 5
+
+    -- ----------------------------------------------------------------------------
+    -- Mutable runtime state
+    -- ----------------------------------------------------------------------------
+
+    --- The zones handed to the renderer, in the order they appeared, the order they are drawn in.
+    -- A zone is `{ id, kind, x, y, z, fill_radius, ring_radius, faint_ring_radius, reach_radius,
+    -- show_t, end_t, faint_until_t, grow, duration, flash_end_t, visible, listed, pass, unit,
+    -- extension, entry, damage, impact_t, fuse_t, arm_time, readable }`. It is drawn while
+    -- `visible` and from `show_t` until `end_t`, in the faint look before `faint_until_t`, with a
+    -- fill that grows over `duration` seconds until `end_t` when `grow` is set, and with an outline
+    -- and an icon that flash over `duration` seconds until `flash_end_t`, the end of a mine's or a
+    -- barrel's fuse, false while none runs. The fields from `listed` on belong to this module.
+    -- `_visible_count` counts the visible zones.
+    local _zones = {}
+    local _zone_count = 0
+    local _visible_count = 0
+    local _next_id = 1
+
+    --- The zone of each hazard by what the game keeps it as; a mine by its unit, a strike by its
+    -- event entry, a vortex by its unit and every hazard prop by its unit, the props without a
+    -- blast too. `_barrel_count` counts the hazard props.
+    local _mine_by_unit = {}
+    local _strike_by_entry = {}
+    local _vortex_by_unit = {}
+    local _barrel_by_unit = {}
+    local _barrel_count = 0
+
+    --- The number of the running scan, which every zone seen in it carries as `pass`.
+    local _pass = 0
+
+    --- The Expedition logic the strikes are read from; nil until known, false outside an Expedition.
+    local _expedition_logic = nil
+
+    --- The blast radii of an explosive and of a fire barrel, read once per mission.
+    local _barrel_radii = nil
+
+    --- Failure and debug log state; the time the scan may run again and the last failure written.
+    local _retry_t = 0
+    local _last_logged_failure = nil
+
+    -- ----------------------------------------------------------------------------
+    -- Helpers
+    -- ----------------------------------------------------------------------------
+
+    --- Returns whether debug logs are on.
+    -- treturn: bool
+    local function _debug_logs_on()
+        return mod:get("debug_mode") == true
+    end
+
+    --- Logs a failure once per distinct message, and only in debug mode.
+    -- string: what the step that failed
+    -- param: failure error value
+    local function _log_failure(what, failure)
+        if not _debug_logs_on() then
+            return
+        end
+
+        local message = what .. " " .. tostring(failure)
+
+        if message == _last_logged_failure then
+            return
+        end
+
+        _last_logged_failure = message
+        mod:info(string_format("[Radar] hazard zone %s failed | %s", what, tostring(failure)))
+    end
+
+    --- Returns a value when it is a positive finite number, otherwise the fallback.
+    -- param: value value read from the game
+    -- number: fallback the game's value of 1.13.4
+    -- treturn: number
+    local function _positive(value, fallback)
+        if type(value) == "number" and value > 0 and value < math_huge then
+            return value
+        end
+
+        return fallback
+    end
+
+    --- Returns whether three values are finite numbers.
+    -- treturn: bool
+    local function _finite_point(x, y, z)
+        return type(x) == "number" and x == x and x > -math_huge and x < math_huge
+            and type(y) == "number" and y == y and y > -math_huge and y < math_huge
+            and type(z) == "number" and z == z and z > -math_huge and z < math_huge
+    end
+
+    --- Returns a new zone of a kind, with every field the module and the renderer read.
+    -- int: kind zone kind
+    -- treturn: tab zone
+    local function _new_zone(kind)
+        local id = _next_id
+
+        _next_id = id + 1
+
+        return {
+            id = id,
+            kind = kind,
+            x = 0,
+            y = 0,
+            z = 0,
+            fill_radius = 0,
+            ring_radius = 0,
+            faint_ring_radius = 0,
+            reach_radius = 0,
+            show_t = -math_huge,
+            end_t = math_huge,
+            faint_until_t = -math_huge,
+            grow = false,
+            duration = 0,
+            flash_end_t = false,
+            visible = false,
+            listed = false,
+            pass = 0,
+            unit = false,
+            extension = false,
+            entry = false,
+            damage = nil,
+            impact_t = false,
+            fuse_t = false,
+            arm_time = 0,
+            readable = false,
+        }
+    end
+
+    --- Appends a zone to the list the renderer is handed, and writes it in debug mode.
+    -- tab: zone zone not listed yet
+    -- number: now gameplay time
+    local function _list_zone(zone, now)
+        _zone_count = _zone_count + 1
+        _zones[_zone_count] = zone
+        zone.listed = true
+
+        if _debug_logs_on() then
+            mod:info(string_format(
+                "[Radar] hazard zone | id=%d kind=%s x=%.1f y=%.1f z=%.1f fill=%.1f ring=%.1f faint_ring=%.1f t=%.2f",
+                zone.id, KIND_NAMES[zone.kind] or tostring(zone.kind), zone.x, zone.y, zone.z, zone.fill_radius,
+                zone.ring_radius, zone.faint_ring_radius, now or 0))
+        end
+    end
+
+    --- Marks a zone for removal from the list at the end of the scan, and writes it in debug mode.
+    -- tab: zone listed zone
+    -- number: now gameplay time
+    local function _unlist_zone(zone, now)
+        if not zone.listed then
+            return
+        end
+
+        zone.listed = false
+
+        if _debug_logs_on() then
+            mod:info(string_format("[Radar] hazard zone gone | id=%d kind=%s t=%.2f", zone.id,
+                KIND_NAMES[zone.kind] or tostring(zone.kind), now or 0))
+        end
+    end
+
+    --- Drops every zone and every hazard followed.
+    local function _drop_state()
+        table_clear(_zones)
+        table_clear(_mine_by_unit)
+        table_clear(_strike_by_entry)
+        table_clear(_vortex_by_unit)
+        table_clear(_barrel_by_unit)
+        _zone_count = 0
+        _visible_count = 0
+        _barrel_count = 0
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Karnak Twins' mines
+    -- ----------------------------------------------------------------------------
+
+    --- Reads a mine's radii and times from its projectile template.
+    -- The trigger radius becomes the fill radius and the blast radius of its explosion template
+    -- the outline, up to which the renderer fills a mine; the template's arming and fuse times follow.
+    -- tab: mine mine zone
+    -- tab: template the mine's projectile template
+    local function _apply_mine_template(mine, template)
+        local damage = rawget(template, "damage")
+        local fuse = type(damage) == "table" and rawget(damage, "fuse") or nil
+        local explosion = type(fuse) == "table" and rawget(fuse, "explosion_template") or nil
+        local has_fuse = type(fuse) == "table"
+
+        mine.fill_radius = _positive(has_fuse and rawget(fuse, "proximity_radius"), DEFAULT_MINE_TRIGGER_RADIUS)
+        mine.ring_radius = _positive(type(explosion) == "table" and rawget(explosion, "radius"),
+            DEFAULT_MINE_BLAST_RADIUS)
+        mine.arm_time = _positive(has_fuse and rawget(fuse, "arm_time"), DEFAULT_MINE_ARM_TIME)
+        mine.duration = _positive(has_fuse and rawget(fuse, "fuse_time"), DEFAULT_MINE_FUSE_TIME)
+        mine.reach_radius = mine.ring_radius > mine.fill_radius and mine.ring_radius or mine.fill_radius
+    end
+
+    --- Starts a mine's fuse; armed, flashing until the blast and drawn a little past it.
+    -- tab: mine mine zone
+    -- number: fuse_t gameplay time the fuse started
+    local function _start_mine_fuse(mine, fuse_t)
+        mine.fuse_t = fuse_t
+        mine.faint_until_t = -math_huge
+        mine.flash_end_t = fuse_t + mine.duration
+        mine.end_t = fuse_t + mine.duration + MINE_BLAST_GRACE
+    end
+
+    --- Records a Karnak Twins' mine's impact or fuse when the game plays its effect.
+    -- A mine is followed from its first impact, which starts its arming time, and the fuse starts
+    -- its flash and the time left until the blast. A mine first seen by its fuse, as a joining
+    -- player sees one, counts as armed. Runs inside the game's effect call, so it reads plain
+    -- fields and changes nothing of the game.
+    -- tab: extension projectile effect extension
+    -- string: effect_type `impact` or `fuse`
+    local function _record_mine_effect(extension, effect_type)
+        local template = rawget(extension, "_projectile_template")
+        local template_name = type(template) == "table" and rawget(template, "name") or nil
+
+        if template_name == nil or MINE_TEMPLATES[template_name] == nil then
+            return
+        end
+
+        local unit = rawget(extension, "_unit")
+
+        if unit == nil then
+            return
+        end
+
+        local now = _safe_gameplay_time() or 0
+        local mine = _mine_by_unit[unit]
+
+        if mine == nil then
+            mine = _new_zone(KIND_MINE)
+            mine.unit = unit
+            _apply_mine_template(mine, template)
+
+            local position = _safe_unit_position(unit)
+
+            if position ~= nil and _finite_point(position.x, position.y, position.z) then
+                mine.x = position.x
+                mine.y = position.y
+                mine.z = position.z
+                mine.readable = true
+            end
+
+            _mine_by_unit[unit] = mine
+            _list_zone(mine, now)
+        end
+
+        if effect_type == "impact" then
+            if mine.impact_t == false then
+                mine.impact_t = now
+
+                if mine.fuse_t == false then
+                    mine.faint_until_t = now + mine.arm_time
+                end
+            end
+        elseif mine.fuse_t == false then
+            _start_mine_fuse(mine, now)
+        end
+
+        if _debug_logs_on() then
+            mod:info(string_format("[Radar] hazard zone mine %s | id=%d t=%.2f", effect_type, mine.id, now))
+        end
+    end
+
+    --- Follows the mines the effect hook recorded; their place, the host's own times and their end.
+    -- A mine whose unit is gone leaves. Its place is read until it is armed, by when it has come to
+    -- rest, and while it cannot be read. On the host the mine's damage extension says when it arms,
+    -- when its fuse started and when it has blasted; a mine that has blasted is drawn no more.
+    -- number: now gameplay time
+    -- bool: shown whether the mines option is on
+    local function _scan_mines(now, shown)
+        local zones = _zones
+        local script_unit = ScriptUnit
+        local has_extension = script_unit and script_unit.has_extension
+
+        for k = 1, _zone_count do
+            local mine = zones[k]
+
+            if mine.kind == KIND_MINE and mine.listed then
+                local unit = mine.unit
+
+                if not _safe_unit_alive(unit) then
+                    if _mine_by_unit[unit] == mine then
+                        _mine_by_unit[unit] = nil
+                    end
+
+                    _unlist_zone(mine, now)
+                else
+                    if not mine.readable or now < mine.faint_until_t then
+                        local position = _safe_unit_position(unit)
+
+                        if position ~= nil and _finite_point(position.x, position.y, position.z) then
+                            mine.x = position.x
+                            mine.y = position.y
+                            mine.z = position.z
+                            mine.readable = true
+                        end
+                    end
+
+                    local damage = mine.damage
+
+                    if damage == nil then
+                        damage = has_extension and has_extension(unit, PROJECTILE_DAMAGE_SYSTEM_NAME) or false
+                        mine.damage = damage
+                    end
+
+                    if damage then
+                        if rawget(damage, "_marked_for_deletion") == true then
+                            mine.end_t = now
+                        elseif rawget(damage, "_fuse_started") == true then
+                            local life_time = rawget(damage, "_life_time")
+
+                            if type(life_time) == "number" then
+                                _start_mine_fuse(mine, now - life_time)
+                            end
+                        elseif rawget(damage, "_proximity_check_started") == true then
+                            local arm_t = rawget(damage, "_arm_time")
+
+                            if type(arm_t) == "number" then
+                                mine.faint_until_t = arm_t
+                            end
+                        end
+                    end
+
+                    mine.visible = shown and mine.readable
+                end
+            end
+        end
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Voltaic Storm strikes
+    -- ----------------------------------------------------------------------------
+
+    --- Returns the Expedition's running events, or nil outside an Expedition.
+    -- The game mode's logic is looked up once a mission and kept.
+    -- treturn: ?tab the game's list of running events
+    local function _expedition_events()
+        local logic = _expedition_logic
+
+        if logic == nil then
+            local game_mode_name = _safe_game_mode_name()
+
+            if game_mode_name == nil then
+                return nil
+            end
+
+            if game_mode_name ~= "expedition" then
+                _expedition_logic = false
+
+                return nil
+            end
+
+            local game_mode = _safe_game_mode()
+
+            logic = type(game_mode) == "table" and rawget(game_mode, "_game_mode_logic") or nil
+
+            if type(logic) ~= "table" then
+                return nil
+            end
+
+            _expedition_logic = logic
+        elseif logic == false then
+            return nil
+        end
+
+        local events = rawget(logic, "_active_events")
+
+        return type(events) == "table" and events or nil
+    end
+
+    --- Returns the radius of an event's strikes from its settings; the radius of the game's own warning decal.
+    -- tab: event running event
+    -- treturn: number radius in metres
+    local function _event_strike_radius(event)
+        local template = rawget(event, "template")
+        local settings = type(template) == "table" and rawget(template, "settings") or nil
+
+        return _positive(type(settings) == "table" and rawget(settings, "impact_radius"), DEFAULT_STRIKE_RADIUS)
+    end
+
+    --- Starts following one strike the game warns of, at the place its bolt lands.
+    -- tab: entry the event's strike entry
+    -- number: radius strike radius in metres
+    -- number: now gameplay time
+    -- treturn: tab strike zone
+    local function _new_strike(entry, radius, now)
+        local strike = _new_zone(KIND_STRIKE)
+        local box = rawget(entry, "hit_position")
+        local unbox = box ~= nil and box.unbox or nil
+
+        strike.entry = entry
+        strike.fill_radius = radius
+        strike.reach_radius = radius
+        strike.grow = true
+
+        if type(unbox) == "function" then
+            local x, y, z = _vector3_components(unbox(box))
+
+            if _finite_point(x, y, z) then
+                strike.x = x
+                strike.y = y
+                strike.z = z
+                strike.readable = true
+            end
+        end
+
+        _strike_by_entry[entry] = strike
+        _list_zone(strike, now)
+
+        return strike
+    end
+
+    --- Follows the strikes of the running Expedition events that the game warns of.
+    -- A strike is drawn from the time its warning starts until its bolt lands, and its fill grows
+    -- as the game's decal charges; the share of the wind-up that has passed. Its time left counts
+    -- down only once its warning has started. A strike the game no longer lists has landed.
+    -- number: now gameplay time
+    -- bool: shown whether the Voltaic Storm option is on
+    local function _scan_strikes(now, shown)
+        if not shown then
+            return
+        end
+
+        local events = _expedition_events()
+
+        if events == nil then
+            return
+        end
+
+        local pass = _pass
+        local e = 1
+        local event = events[1]
+
+        while event ~= nil do
+            local data = type(event) == "table" and rawget(event, "data") or nil
+            local entries = type(data) == "table" and rawget(data, "dynamic_unit_spawning") or nil
+
+            if type(entries) == "table" then
+                local radius = nil
+                local s = 1
+                local entry = entries[1]
+
+                while entry ~= nil do
+                    if type(entry) == "table" and rawget(entry, "deal_damage") then
+                        local strike = _strike_by_entry[entry]
+
+                        if strike == nil then
+                            radius = radius or _event_strike_radius(event)
+                            strike = _new_strike(entry, radius, now)
+                        end
+
+                        local start_t = rawget(entry, "start_time")
+                        local delay = rawget(entry, "delayed_spawn_time")
+                        local wind_up = rawget(entry, "initial_delayed_spawn_time")
+
+                        strike.pass = pass
+
+                        if type(start_t) == "number" and type(delay) == "number" and type(wind_up) == "number"
+                            and wind_up > 0 then
+                            strike.show_t = start_t
+                            strike.end_t = (start_t > now and start_t or now) + (delay > 0 and delay or 0)
+                            strike.duration = wind_up
+                            strike.visible = strike.readable
+                        else
+                            strike.visible = false
+                        end
+                    end
+
+                    s = s + 1
+                    entry = entries[s]
+                end
+            end
+
+            e = e + 1
+            event = events[e]
+        end
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Dust Vortices
+    -- ----------------------------------------------------------------------------
+
+    --- Starts following a Dust Vortex with the radii its extension and template hold.
+    -- param: unit vortex unit
+    -- tab: extension vortex extension
+    -- number: now gameplay time
+    -- treturn: tab vortex zone
+    local function _new_vortex(unit, extension, now)
+        local vortex = _new_zone(KIND_VORTEX)
+        local template = rawget(extension, "_vortex_template")
+
+        local slow_radius = type(template) == "table" and rawget(template, "movement_speed_debuff_radius") or nil
+
+        vortex.unit = unit
+        vortex.extension = extension
+        vortex.fill_radius = _positive(rawget(extension, "_inner_radius"), DEFAULT_VORTEX_GRAB_RADIUS)
+        vortex.ring_radius = _positive(rawget(extension, "_outer_radius"), DEFAULT_VORTEX_PULL_RADIUS)
+        vortex.faint_ring_radius = _positive(slow_radius, DEFAULT_VORTEX_SLOW_RADIUS)
+        vortex.reach_radius = vortex.faint_ring_radius
+
+        if vortex.ring_radius > vortex.reach_radius then
+            vortex.reach_radius = vortex.ring_radius
+        end
+
+        _vortex_by_unit[unit] = vortex
+        _list_zone(vortex, now)
+
+        return vortex
+    end
+
+    --- Follows every Dust Vortex; where it is and whether it grabs, pulls and slows yet or still.
+    -- A vortex is active once its startup has passed and until it dissipates, and drawn faint while
+    -- it is not. Its place is the one its effects follow, as the game uses it for its radii.
+    -- number: now gameplay time
+    -- bool: shown whether the Dust Vortex option is on
+    local function _scan_vortices(now, shown)
+        if not shown then
+            return
+        end
+
+        local system = _safe_extension_system(VORTEX_SYSTEM_NAME)
+        local map_getter = system and system.unit_to_extension_map
+
+        if type(map_getter) ~= "function" then
+            return
+        end
+
+        local map = map_getter(system)
+
+        if type(map) ~= "table" then
+            return
+        end
+
+        local pass = _pass
+
+        for unit, extension in pairs(map) do
+            local vortex = _vortex_by_unit[unit]
+
+            if vortex ~= nil and vortex.extension ~= extension then
+                _vortex_by_unit[unit] = nil
+                _unlist_zone(vortex, now)
+                vortex = nil
+            end
+
+            if vortex == nil then
+                vortex = _new_vortex(unit, extension, now)
+            end
+
+            local box = rawget(extension, "_vfx_pos")
+            local unbox = box ~= nil and box.unbox or nil
+            local x, y, z = nil, nil, nil
+
+            if type(unbox) == "function" then
+                x, y, z = _vector3_components(unbox(box))
+            end
+
+            vortex.pass = pass
+
+            if _finite_point(x, y, z) then
+                vortex.x = x
+                vortex.y = y
+                vortex.z = z
+                vortex.visible = true
+            else
+                vortex.visible = false
+            end
+
+            if rawget(extension, "_dissipate_t") ~= nil and rawget(extension, "_startup_t") == nil
+                and rawget(extension, "_lifetime_end") == nil then
+                vortex.faint_until_t = -math_huge
+            else
+                vortex.faint_until_t = math_huge
+            end
+        end
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Barrels
+    -- ----------------------------------------------------------------------------
+
+    --- Returns a barrel kind's blast radius from the game's explosion templates, read once per mission.
+    -- int: kind `KIND_EXPLOSIVE_BARREL` or `KIND_FIRE_BARREL`
+    -- treturn: number radius in metres
+    local function _barrel_radius(kind)
+        local radii = _barrel_radii
+
+        if radii == nil then
+            local ok, settings = pcall(require, HAZARD_PROP_SETTINGS_PATH)
+            local explosive, fire = nil, nil
+
+            if ok and type(settings) == "table" then
+                local explosion = settings.explosion_settings
+                local fire_settings = settings.fire_settings
+                local explosion_template = type(explosion) == "table" and explosion.explosion_template or nil
+                local fire_template = type(fire_settings) == "table" and fire_settings.explosion_template or nil
+
+                explosive = type(explosion_template) == "table" and explosion_template.radius or nil
+                fire = type(fire_template) == "table" and fire_template.radius or nil
+            end
+
+            radii = {
+                _positive(explosive, DEFAULT_EXPLOSIVE_BARREL_RADIUS),
+                _positive(fire, DEFAULT_FIRE_BARREL_RADIUS),
+            }
+            _barrel_radii = radii
+        end
+
+        return kind == KIND_EXPLOSIVE_BARREL and radii[1] or radii[2]
+    end
+
+    --- Gives a barrel its blast kind, place and radius and lists it, once it holds a blast and its place is known.
+    -- Until then it keeps `KIND_NO_BLAST` and is asked again on the next tick.
+    -- tab: barrel barrel zone without a blast kind
+    -- tab: extension hazard prop extension
+    -- number: now gameplay time
+    local function _resolve_barrel(barrel, extension, now)
+        local content = rawget(extension, "_content")
+        local kind = content == "explosion" and KIND_EXPLOSIVE_BARREL or content == "fire" and KIND_FIRE_BARREL or nil
+
+        if kind == nil then
+            return
+        end
+
+        local position = _hazard_prop_position(barrel.unit, extension)
+
+        if position == nil or not _finite_point(position.x, position.y, position.z) then
+            return
+        end
+
+        barrel.kind = kind
+        barrel.x = position.x
+        barrel.y = position.y
+        barrel.z = position.z
+        barrel.ring_radius = _barrel_radius(kind)
+        barrel.reach_radius = barrel.ring_radius
+        _list_zone(barrel, now)
+    end
+
+    --- Returns the blast zone option of a barrel kind, `off` while the kind's marker is switched off.
+    -- string: marker_kind barrel marker kind
+    -- string: setting_id the kind's blast zone setting id
+    -- treturn: ?string option value
+    local function _barrel_outline_mode(marker_kind, setting_id)
+        if not _kind_enabled(marker_kind) then
+            return BARREL_OUTLINE_OFF
+        end
+
+        return mod:get(setting_id)
+    end
+
+    --- Follows every barrel; its content, its fuse and whether its blast outline is drawn.
+    -- A barrel is followed once its content holds a blast. Its fuse runs while it is triggered or
+    -- exploding; the host's own timer says how long, and a client counts the game's fuse time from
+    -- its first sight of it. A broken barrel has no fuse and no outline any more. The outline is
+    -- drawn while the fuse runs, around every barrel that can still blast, or never, by the blast
+    -- zone option of the barrel's kind. While only tagged items are shown, an untagged barrel's
+    -- outline is not drawn, as its marker is not.
+    -- number: now gameplay time
+    -- ?string: explosive_mode blast zone option of the explosive barrels
+    -- ?string: fire_mode blast zone option of the fire barrels
+    -- bool: only_tagged whether only tagged items are shown
+    local function _scan_barrels(now, explosive_mode, fire_mode, only_tagged)
+        local system = _safe_extension_system(HAZARD_PROP_SYSTEM_NAME)
+        local map_getter = system and system.unit_to_extension_map
+
+        if type(map_getter) ~= "function" then
+            return
+        end
+
+        local map = map_getter(system)
+
+        if type(map) ~= "table" then
+            return
+        end
+
+        local pass = _pass
+        local barrel_by_unit = _barrel_by_unit
+        local seen = 0
+
+        for unit, extension in pairs(map) do
+            local barrel = barrel_by_unit[unit]
+
+            if barrel ~= nil and barrel.extension ~= extension then
+                _unlist_zone(barrel, now)
+                barrel = nil
+                _barrel_count = _barrel_count - 1
+            end
+
+            if barrel == nil then
+                barrel = _new_zone(KIND_NO_BLAST)
+                barrel.duration = BARREL_FUSE_TIME
+                barrel.unit = unit
+                barrel.extension = extension
+                barrel_by_unit[unit] = barrel
+                _barrel_count = _barrel_count + 1
+            end
+
+            barrel.pass = pass
+            seen = seen + 1
+
+            local state = rawget(extension, "_current_state")
+
+            if state == "broken" then
+                barrel.flash_end_t = false
+                barrel.visible = false
+                _unlist_zone(barrel, now)
+            else
+                if barrel.kind == KIND_NO_BLAST and not barrel.listed then
+                    _resolve_barrel(barrel, extension, now)
+                end
+
+                if state == "triggered" or state == "exploding" then
+                    local timer = rawget(extension, "_trigger_timer")
+                    local started = barrel.flash_end_t == false
+
+                    if rawget(extension, "_is_server") == true and type(timer) == "number" then
+                        barrel.flash_end_t = now + (timer > 0 and timer or 0)
+                    elseif started then
+                        barrel.flash_end_t = now + BARREL_FUSE_TIME
+                    end
+
+                    if started and _debug_logs_on() then
+                        mod:info(string_format("[Radar] hazard zone barrel triggered | id=%d left=%.2f t=%.2f",
+                            barrel.id, barrel.flash_end_t - now, now))
+                    end
+                else
+                    barrel.flash_end_t = false
+                end
+
+                local mode = explosive_mode
+
+                if barrel.kind == KIND_FIRE_BARREL then
+                    mode = fire_mode
+                end
+
+                local shown = barrel.listed and mode ~= BARREL_OUTLINE_OFF
+                    and (mode == BARREL_OUTLINE_ALWAYS or barrel.flash_end_t ~= false)
+
+                if shown and only_tagged then
+                    shown = _marked_by_player_slot_for_unit(unit) ~= nil
+                end
+
+                barrel.visible = shown
+            end
+        end
+
+        if seen < _barrel_count then
+            for unit, barrel in pairs(barrel_by_unit) do
+                if barrel.pass ~= pass then
+                    barrel_by_unit[unit] = nil
+                    _barrel_count = _barrel_count - 1
+                    _unlist_zone(barrel, now)
+                end
+            end
+        end
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Scan
+    -- ----------------------------------------------------------------------------
+
+    --- Removes the zones that left in this scan from the list and counts the visible ones.
+    -- The others keep their order. A strike or a vortex not seen in this scan has left; every
+    -- other zone leaves when its own scan unlisted it.
+    local function _finish_pass()
+        local zones = _zones
+        local pass = _pass
+        local kept = 0
+        local visible = 0
+
+        for k = 1, _zone_count do
+            local zone = zones[k]
+            local kind = zone.kind
+
+            if zone.listed and (kind == KIND_STRIKE or kind == KIND_VORTEX) and zone.pass ~= pass then
+                zone.listed = false
+
+                if kind == KIND_STRIKE then
+                    _strike_by_entry[zone.entry] = nil
+                elseif _vortex_by_unit[zone.unit] == zone then
+                    _vortex_by_unit[zone.unit] = nil
+                end
+
+                if _debug_logs_on() then
+                    mod:info(string_format("[Radar] hazard zone gone | id=%d kind=%s", zone.id, KIND_NAMES[kind]))
+                end
+            end
+
+            if zone.listed then
+                kept = kept + 1
+                zones[kept] = zone
+
+                if zone.visible then
+                    visible = visible + 1
+                end
+            end
+        end
+
+        for k = kept + 1, _zone_count do
+            zones[k] = nil
+        end
+
+        _zone_count = kept
+        _visible_count = visible
+    end
+
+    --- Runs one scan; inside `pcall` from `_scan_hazard_zones`.
+    -- Reads the three options, then the mines and the barrels on the droppable tick, and the strikes
+    -- and the vortices on every scan, since they move or end within a second. A strike or a vortex
+    -- whose option is off is not read and so leaves; a mine whose option is off is still followed,
+    -- hidden, so it shows at once when the option is switched on. The barrels are always read, with
+    -- their marker and blast zone options, since their markers flash by their fuse whatever the
+    -- blast zone options are.
+    -- number: now gameplay time
+    -- bool: full whether the droppable tick is due
+    local function _scan(now, full)
+        _pass = _pass + 1
+
+        local mines_shown = mod:get("show_hazard_twin_mines") ~= false
+        local storm_shown = mod:get("show_hazard_voltaic_storm") ~= false
+        local vortex_shown = mod:get("show_hazard_dust_vortex") ~= false
+
+        if full then
+            _scan_mines(now, mines_shown)
+            local get_show_only_tagged_items = mod.get_show_only_tagged_items
+
+            _scan_barrels(now, _barrel_outline_mode(EXPLOSIVE_BARREL_MARKER_KIND, EXPLOSIVE_BLAST_SETTING_ID),
+                _barrel_outline_mode(FIRE_BARREL_MARKER_KIND, FIRE_BLAST_SETTING_ID),
+                get_show_only_tagged_items ~= nil and get_show_only_tagged_items(mod) == true)
+        end
+
+        _scan_strikes(now, storm_shown)
+        _scan_vortices(now, vortex_shown)
+        _finish_pass()
+    end
+
+    --- Reads the game's hazard zones; called on every radar scan.
+    -- A failure drops the state, rests the scan for `SCAN_FAILURE_COOLDOWN` seconds and is logged
+    -- once in debug mode, so a changed game interface costs the feature and nothing else.
+    -- ?bool: droppable_scan_due whether the droppable tick is due, which reads the mines and the barrels
+    function _scan_hazard_zones(droppable_scan_due)
+        local now = _safe_gameplay_time() or 0
+
+        if now < _retry_t and _retry_t - now <= SCAN_FAILURE_COOLDOWN then
+            return
+        end
+
+        local ok, failure = pcall(_scan, now, droppable_scan_due == true)
+
+        if not ok then
+            _retry_t = now + SCAN_FAILURE_COOLDOWN
+            _drop_state()
+            _log_failure("scan", failure)
+        end
+    end
+
+    --- Clears every zone, the caches and the log state for a new mission.
+    function _reset_hazard_zone_state()
+        _drop_state()
+        _expedition_logic = nil
+        _barrel_radii = nil
+        _next_id = 1
+        _retry_t = 0
+        _last_logged_failure = nil
+    end
+
+    --- Returns the gameplay time a barrel's fuse ends, while it runs, for the barrel's marker.
+    -- param: unit hazard prop unit
+    -- treturn: ?number gameplay time of the blast, nil while the barrel is not triggered
+    function _hazard_barrel_fuse_end_t(unit)
+        local barrel = _barrel_by_unit[unit]
+        local fuse_end_t = barrel and barrel.flash_end_t
+
+        return fuse_end_t or nil
+    end
+
+    --- Returns the time the hazard zones and the barrel fuses are timed in, for the patch renderer.
+    -- The zones carry gameplay times, as do the game's fixed frames their strikes and arming come
+    -- from. The HUD draws with the game's main clock, which runs since the game started, so the
+    -- renderer asks for this time instead of using the one it is drawn with.
+    -- treturn: ?number gameplay time, nil before the gameplay timer exists
+    function mod:get_hazard_time()
+        return _safe_gameplay_time()
+    end
+
+    --- Returns the hazard zones to draw, for the patch renderer.
+    -- Called on every radar draw, and answers nil at once while no zone is visible. The list and its
+    -- zones belong to this module and are only to be read; a zone whose `visible` is false is skipped.
+    -- treturn: ?tab zones in the order they are drawn in, each with its `kind` (1 mine, 2 strike, 3
+    --   vortex, 4 explosive barrel, 5 fire barrel), centre, radii and timings
+    -- treturn: ?int number of zones
+    function mod:get_hazard_zones()
+        if _visible_count <= 0 then
+            return nil, nil
+        end
+
+        return _zones, _zone_count
+    end
+
+    -- ----------------------------------------------------------------------------
+    -- Hooks and DMF callbacks
+    -- ----------------------------------------------------------------------------
+
+    --- Records the Karnak Twins' mines as the game plays their impact and fuse; see `_record_mine_effect`.
+    -- Every other effect and every other projectile returns after one comparison, and a failure is
+    -- logged once in debug mode instead of reaching the game.
+    mod:hook_safe("ProjectileFxExtension", "start_fx", function(self, effect_type)
+        if effect_type == "impact" or effect_type == "fuse" then
+            local ok, failure = pcall(_record_mine_effect, self, effect_type)
+
+            if not ok then
+                _log_failure("mine effect", failure)
+            end
+        end
+    end)
+
+    local previous_on_disabled = mod.on_disabled
+
+    --- DMF callback, chained after any previously installed handler; drops the zones.
+    -- Radar's update stops while it is disabled, so nothing else would clear zones left behind.
+    -- param: ... DMF arguments, forwarded to the previous handler
+    mod.on_disabled = function(...)
+        if previous_on_disabled then
+            previous_on_disabled(...)
+        end
+
+        _reset_hazard_zone_state()
+    end
+end

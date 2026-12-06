@@ -2085,7 +2085,7 @@ test("debug mode counts a draw at most every five seconds", function()
         fake_patch(GAS, { { 3, 1, 4, 2, 0 } }, true),
     }
     harness.draw(100, player, 25)
-    assert_equal("[Radar] hazard layer | patches=2 pox_gas=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0",
+    assert_equal("[Radar] hazard layer | patches=2 pox_gas=0 electric=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0 zones=0",
         harness.lines[1], "the count line")
 
     harness.draw(102, player, 25)
@@ -2100,11 +2100,11 @@ test("debug mode counts a draw at most every five seconds", function()
         fake_patch(POX_GAS, { { 7, 1, 8, 2, 0 }, { 7, 2, 8, 3, 5 }, { 7, 3, 8, 4, 50 } }),
     }
     harness.draw(110, player, 25)
-    assert_equal("[Radar] hazard layer | patches=2 pox_gas=3 full=2 faint=4 triangles=12 floors=+7.0/-7.0",
+    assert_equal("[Radar] hazard layer | patches=2 pox_gas=3 electric=0 full=2 faint=4 triangles=12 floors=+7.0/-7.0 zones=0",
         harness.lines[3], "the count line with Pox Gas zones")
     harness.patches = nil
     harness.draw(115, player, 25)
-    assert_equal("[Radar] hazard layer | patches=0 pox_gas=3 full=1 faint=2 triangles=6 floors=+7.0/-7.0",
+    assert_equal("[Radar] hazard layer | patches=0 pox_gas=3 electric=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0 zones=0",
         harness.lines[4], "the count line with zones alone")
 
     local quiet = new_renderer()
@@ -2276,6 +2276,10 @@ local function load_hud(settings, state)
 
     function mod:get_pox_gas_indicator()
         return state.gas_state, 0, 8.5
+    end
+
+    function mod:get_hazard_time()
+        return state.hazard_time
     end
 
     function mod:get_max_radar_markers()
@@ -2486,6 +2490,7 @@ local function load_hud(settings, state)
 
             return real_patch_layer.draw_pox_gas_indicator(...)
         end,
+        flash_marker_visual = real_patch_layer.flash_marker_visual,
     })
     replace("_draw_marker_value_text", noop)
     replace("_draw_screen_highlights", noop)
@@ -2738,7 +2743,7 @@ test("the HUD draws the patches after the floor plan with every map geometry sou
     local arguments = state.hazard_arguments
     local _, ui_renderer = hud.draw(snapshot, 12.5)
 
-    assert_equal(10, arguments.n, "arguments handed to the patch layer")
+    assert_equal(11, arguments.n, "arguments handed to the patch layer")
     assert_true(arguments[1] == ui_renderer, "the UI renderer")
     assert_equal(12.5, arguments[2], "the draw time")
     assert_true(arguments[3] == position, "the Radar player's position")
@@ -2749,6 +2754,7 @@ test("the HUD draws the patches after the floor plan with every map geometry sou
     assert_equal(25, arguments[8], "the radar range")
     assert_equal(RADAR_LAYER + 2, arguments[9], "the patches are not on the map geometry's layer")
     assert_equal("circle", arguments[10], "the radar style")
+    assert_equal(1, arguments[11], "the markers' icon scale for the zone icons")
 
     -- Without a snapshot the layer is still asked, and draws nothing of its own accord.
     state.navmesh = false
@@ -2756,6 +2762,49 @@ test("the HUD draws the patches after the floor plan with every map geometry sou
     assert_equal("background hazards foreground", table.concat((hud.draw(nil, 12.5)), " "),
         "a patch without a snapshot")
     assert_nil(state.hazard_arguments[3], "a position without a snapshot")
+end)
+
+test("the HUD flashes a triggered barrel's marker in yellow over its fuse, and only its icon", function()
+    local state = {}
+    local hud = load_hud({ radar_style = "circle" }, state)
+    local barrel = {
+        kind = "hazard_explosive_barrel",
+        unit = {},
+        position = { x = 3, y = 4, z = 0 },
+        meta = {},
+        distance_sq = 25,
+        distance_sq_3d = 25,
+        render_layer = 0,
+        selection_priority = 0,
+        hazard_fuse_end_t = 13,
+    }
+    local snapshot = { player_position = { x = 0, y = 0, z = 0 }, player_rotation = {}, targets = { barrel } }
+
+    -- The fuse is timed in gameplay time, which the zone module gives; the HUD draws with the game's
+    -- main clock, which runs since the game started.
+    local function icon_color(t)
+        state.hazard_time = t
+
+        local _, _, element = hud.draw(snapshot, t + 5000)
+        local color = element._marker_widgets[1].style.icon.color
+
+        return { color[1], color[2], color[3], color[4] }
+    end
+
+    local resting = icon_color(10.6)
+
+    assert_true(not (resting[2] == 255 and resting[3] == 205 and resting[4] == 0),
+        "the marker is in the flash colour between two flashes")
+
+    local flashing = icon_color(10)
+
+    assert_true(flashing[1] == resting[1] and flashing[2] == 255 and flashing[3] == 205 and flashing[4] == 0,
+        "the marker is not in the flash's yellow, at its own opacity, at the start of the fuse")
+    assert_true(same_color(icon_color(10.9), flashing), "the marker is not in the flash's yellow in the second flash")
+
+    -- A barrel whose fuse does not run keeps its colour.
+    barrel.hazard_fuse_end_t = nil
+    assert_true(same_color(icon_color(10), resting), "a barrel at rest flashes")
 end)
 
 local failures = {}

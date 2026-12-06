@@ -9,6 +9,8 @@ local SAFE_ROUTE_PATH = "Radar/scripts/mods/Radar/compatibility/Radar_safe_route
 local POX_GAS_PATH = "Radar/scripts/mods/Radar/Radar_pox_gas.lua"
 local LIQUID_AREAS_PATH = "Radar/scripts/mods/Radar/Radar_liquid_areas.lua"
 local HAZARD_PATCHES_PATH = "Radar/scripts/mods/Radar/Radar_hazard_patches.lua"
+local HAZARD_ZONES_PATH = "Radar/scripts/mods/Radar/Radar_hazard_zones.lua"
+local ELECTRIC_FLOORS_PATH = "Radar/scripts/mods/Radar/Radar_electric_floors.lua"
 
 local BUTTONS = {
     {
@@ -290,6 +292,8 @@ local function new_harness()
     install(POX_GAS_PATH, env)
     install(LIQUID_AREAS_PATH, env)
     install(HAZARD_PATCHES_PATH, env)
+    install(HAZARD_ZONES_PATH, env)
+    install(ELECTRIC_FLOORS_PATH, env)
 
     local update_internal = named_upvalue(captured.state_gameplay_update, "_update_internal")
     local scan_interactees = named_upvalue(update_internal, "_scan_interactees")

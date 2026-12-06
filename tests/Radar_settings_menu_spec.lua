@@ -436,8 +436,11 @@ check(parent_id("saferoute_icon_scale") == "saferoute_group", "the SafeRoute mar
 
 -- The Hazards group follows Environment on the Pickups tab and holds what warns of a hazard: the
 -- Pox Gas indicator with a colour per state and its place around the radar, the Pox Gas zones,
--- and one checkbox per hazard patch family in the order fire, gas, slime. Each is on by default
--- and owns its colours, and each kept the setting id it had before the group existed.
+-- one checkbox per hazard patch family in the order fire, gas, slime, the electrified floors, and
+-- one per hazard zone in the order Karnak Twins' mines, Voltaic Storm, Dust Vortex. Each is on by
+-- default and owns its
+-- colours, and each kept the setting id it had before the group existed. A barrel's blast zone
+-- belongs to its marker in Environment.
 do
     local HAZARD_SETTINGS = {
         {
@@ -452,6 +455,10 @@ do
         { "show_hazard_fire_patches", "radar_hazard_fire_color", "radar_hazard_tox_fire_color" },
         { "show_hazard_gas_patches", "radar_hazard_gas_color" },
         { "show_hazard_slime_patches", "radar_hazard_slime_color" },
+        { "show_hazard_electric_floors", "radar_hazard_electric_floor_color" },
+        { "show_hazard_twin_mines", "radar_hazard_twin_mine_color" },
+        { "show_hazard_voltaic_storm", "radar_hazard_voltaic_storm_color" },
+        { "show_hazard_dust_vortex", "radar_hazard_dust_vortex_color" },
     }
     local hazards_group = widget_by_id.hazards_group or {}
     local hazard_widgets = hazards_group.sub_widgets or {}
@@ -460,6 +467,48 @@ do
         "the hazards are not a group of the Pickups tab")
     check(#hazard_widgets == #HAZARD_SETTINGS,
         "the Hazards group holds " .. #hazard_widgets .. " settings instead of " .. #HAZARD_SETTINGS)
+
+    -- Each barrel marker owns its marker and highlight colours and then its blast zone, a dropdown
+    -- with Off that is drawn while the barrel's fuse runs by default; DMF hides all of them while the
+    -- marker is off. An outline takes its marker's colour, so the blast zone has no colour of its own.
+    for _, barrel in ipairs({
+        {
+            "show_explosive_barrels",
+            "hazard_explosive_barrel_marker_color,hazard_explosive_barrel_highlight_color",
+            "explosive_barrel_blast_zone",
+        },
+        { "show_fire_barrels", "hazard_fire_barrel_marker_color,hazard_fire_barrel_highlight_color", "fire_barrel_blast_zone" },
+    }) do
+        local marker_id, color_ids, blast_id = barrel[1], barrel[2], barrel[3]
+        local marker = widget_by_id[marker_id] or {}
+        local blast = widget_by_id[blast_id] or {}
+        local owned_ids, values, texts = {}, {}, {}
+
+        for i = 1, #(marker.sub_widgets or {}) do
+            owned_ids[i] = marker.sub_widgets[i].setting_id
+        end
+
+        for i = 1, #(blast.options or {}) do
+            values[i] = blast.options[i].value
+            texts[i] = blast.options[i].text
+        end
+
+        check(parent_id(marker_id) == "environment_group" and marker.type == "dropdown",
+            marker_id .. " is no Environment dropdown")
+        check(table.concat(owned_ids, ",") == color_ids .. "," .. blast_id,
+            marker_id .. " owns " .. table.concat(owned_ids, ","))
+        check(blast.type == "dropdown" and blast.default_value == "triggered" and blast.tooltip == blast_id .. "_tooltip"
+            and blast.sub_widgets == nil,
+            blast_id .. " is not a dropdown drawn while triggered by default, without a colour of its own")
+        check(table.concat(values, ",") == "off,triggered,always"
+            and table.concat(texts, ",") == "radar_outline_off,barrel_blast_zone_triggered,barrel_blast_zone_always",
+            blast_id .. " does not offer Off, While triggered and Always")
+        check(shows(marker_id, "icon_only", blast_id) and shows(marker_id, "icon_distance", blast_id)
+            and option_of(marker_id, "off").show_widgets == nil,
+            blast_id .. " is not shown with its marker and hidden while the marker is off")
+    end
+
+    check(widget_by_id.hazard_barrel_blast_outline == nil, "the barrel blast outline is still a Hazards setting")
 
     for index, expected in ipairs(HAZARD_SETTINGS) do
         local setting_id = expected[1]
@@ -492,6 +541,7 @@ do
         "radar_hazard_tox_fire_color",
         "radar_hazard_gas_color",
         "radar_hazard_slime_color",
+        "radar_hazard_electric_floor_color",
     }) do
         local color_default = (widget_by_id[color_id] or {}).default_value or {}
 
@@ -503,6 +553,31 @@ do
 
     check((zone_default[3] or 0) > (zone_default[2] or 0) and (zone_default[3] or 0) > (zone_default[4] or 0),
         "the Pox Gas zones do not default to a green")
+
+    -- A hazard zone's colour is explained by a tooltip of its own, since its fill takes half of the
+    -- opacity; the mines are a red, the storm a blue and the vortex a sand colour, all translucent.
+    local mine = (widget_by_id.radar_hazard_twin_mine_color or {}).default_value or {}
+    local storm = (widget_by_id.radar_hazard_voltaic_storm_color or {}).default_value or {}
+    local vortex = (widget_by_id.radar_hazard_dust_vortex_color or {}).default_value or {}
+
+    for _, color_id in ipairs({
+        "radar_hazard_twin_mine_color",
+        "radar_hazard_voltaic_storm_color",
+        "radar_hazard_dust_vortex_color",
+    }) do
+        local color = widget_by_id[color_id] or {}
+        local color_default = color.default_value or {}
+
+        check(color.tooltip == "hazard_zone_color_slider_tooltip"
+            and (color_default[1] or 0) > 0 and (color_default[1] or 255) < 255,
+            color_id .. " is not a translucent colour with the hazard zone tooltip")
+    end
+
+    check((mine[2] or 0) > (mine[3] or 0) and (mine[2] or 0) > (mine[4] or 0), "the mines do not default to a red")
+    check((storm[4] or 0) > (storm[2] or 0) and (storm[4] or 0) > (storm[3] or 0),
+        "the Voltaic Storm does not default to a blue")
+    check((vortex[2] or 0) > (vortex[4] or 0) and (vortex[3] or 0) > (vortex[4] or 0),
+        "the Dust Vortex does not default to a sand colour")
 
     -- The indicator's place: whole degrees clockwise from the top, every angle but the full turn.
     local angle = widget_by_id.pox_gas_indicator_angle or {}

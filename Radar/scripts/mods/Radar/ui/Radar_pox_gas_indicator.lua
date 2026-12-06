@@ -475,6 +475,14 @@ end
 --- Module interface consumed through `ui/Radar_hazard_patch_renderer.lua`.
 local RadarPoxGasIndicator = {}
 
+--- Returns whether a warning shows its flash colour at this moment; the indicator's blink curve.
+-- The hazard layer flashes the icons of the Karnak Twins' mines and the markers of triggered
+-- barrels with it, over their fuses. See `_imminent_color_shown`.
+-- number: remaining seconds until the warned danger starts
+-- number: duration the full warning time in seconds
+-- treturn: bool
+RadarPoxGasIndicator.warning_flash_shown = _imminent_color_shown
+
 --- Draws the Pox Gas hazard indicator, isolating failures from the rest of the radar.
 -- Answers at once unless `mod:get_pox_gas_indicator` gives a state, which it does in a Pox Gas
 -- mission with the indicator switched on. A time lower than the previous draw is treated as a

@@ -11,17 +11,19 @@
 -- the `HudElementRadar` class; it is not part of `shared_env` and reaches the runtime only
 -- through `mod` methods. Drawing helpers come from `Radar_hud_renderer.lua` and
 -- `Radar_hud_widgets.lua`, map geometry from `Radar_navmesh_renderer.lua` and
--- `Radar_strikemap_geometry.lua`, hazard patches, Pox Gas zones and the Pox Gas hazard indicator
--- from `Radar_hazard_patch_renderer.lua`, default colours from `Radar_color_settings.lua`.
+-- `Radar_strikemap_geometry.lua`, hazard patches, Pox Gas zones, hazard zones, the flash of a
+-- triggered barrel's marker and the Pox Gas hazard indicator from `Radar_hazard_patch_renderer.lua`,
+-- default colours from `Radar_color_settings.lua`.
 --
 -- Layers relative to the radar's base layer are the frame (+1) and the map geometry (+2), which
 -- with the layers the frame renderer and the Strikemap lines add reach +5, brackets (+13), marker
 -- icons (+14), overview legends and the Pox Gas hazard indicator (+30 to +32), screen highlights
 -- (+40) and the zoom indicator (+50); a target's render layer is added to its bracket and icon
--- layers. The hazard patches and the Pox Gas zones are drawn on the map geometry's own layer,
--- after its fills. The layers a marker draws below its icon, an enemy's threat flash lowest,
--- reach down to +11, and +6 to +10 are unused. The file's main chunk is close to LuaJIT's limit
--- of 200 locals, so new constants belong in existing tables.
+-- layers. The hazard patches, the Pox Gas zones and the hazard zones are drawn on the map
+-- geometry's own layer, after its fills, and the hazard zone icons on +7 over their dark outlines
+-- on +6. The layers a marker draws below its icon, an enemy's threat flash lowest, reach down to
+-- +11, and +8 to +10 are unused. The file's main chunk is close to LuaJIT's limit of 200 locals, so
+-- new constants belong in existing tables.
 -- classmod: HudElementRadar
 -- author: LucLeto
 local mod = get_mod("Radar")
@@ -4067,8 +4069,9 @@ end
 -- projected onto the radar, given a visual, brackets, a pooled widget, value texts and, with a
 -- heading, a facing chevron), the overview legends, the zoom indicator, the Pox Gas hazard
 -- indicator and the screen highlights, and finally clears the widgets left over from the
--- previous frame. Hazard patches and Pox Gas zones are drawn after the map geometry layer, and
--- split the frame the same way while no geometry source is active. The chevron comes last, so
+-- previous frame. Hazard patches, Pox Gas zones and hazard zones are drawn after the map geometry
+-- layer, and split the frame the same way while no geometry source is active. A barrel whose fuse
+-- runs is drawn with the flashing visual of the hazard layer. The chevron comes last, so
 -- it can keep clear of everything its marker drew; the brackets, the coherency or threat frame,
 -- the vertical arrow and the texts. When the snapshot's Radar player revision changes, every
 -- unit's coherency and threat states start over, so a new source never flashes a change; the
@@ -4184,7 +4187,7 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
 
         if hazard_patches_active then
             RadarHazardPatches.draw(ui_renderer, t, snapshot and snapshot.player_position, projection_rotation,
-                center_x, center_y, projection_radius, range, z + 2, radar_style)
+                center_x, center_y, projection_radius, range, z + 2, radar_style, draw_cache.icon_scale)
 
             if profile_mark then
                 profile_mark = mod:radar_profiler_accumulate("draw_hazards", profile_mark)
@@ -4271,6 +4274,11 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
 
             if px and py then
                 local visual = target_visual(target, draw_cache)
+
+                if target.hazard_fuse_end_t ~= nil then
+                    visual = RadarHazardPatches.flash_marker_visual(visual, target.hazard_fuse_end_t)
+                end
+
                 local marker_size, bracket_size = target_marker_sizes(target, visual, draw_cache)
                 local radius_icon_size = visual and visual.radius_icon and
                     target_radius_icon_size(target, visual, projection_radius, range, px, py, radar_style) or nil

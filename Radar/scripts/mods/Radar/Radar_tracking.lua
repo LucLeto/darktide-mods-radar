@@ -2260,7 +2260,8 @@ return function(env)
         -- faces, except a teammate who is dead, waiting for rescue or captured, and a Cyber Mastiff
         -- pinning an enemy and the enemy it pins; every other target, reusing a pooled table, has
         -- its heading cleared. Likewise an enemy whose category shows threat awareness takes the
-        -- threat state the last pass read for it, if any, and every other target none.
+        -- threat state the last pass read for it, if any, and every other target none, and a
+        -- barrel takes the end of its running fuse, which makes its marker flash.
         -- param: unit unit handle, or the point id
         -- tab: data tracked entry
         local function append_target(unit, data)
@@ -2445,6 +2446,8 @@ return function(env)
             target.heading_x = heading_x
             target.heading_y = heading_y
             target.threat_state = threat_state
+            target.hazard_fuse_end_t = (kind == "hazard_explosive_barrel" or kind == "hazard_fire_barrel")
+                and _hazard_barrel_fuse_end_t(unit) or nil
 
             targets[target_count] = target
         end
@@ -2847,6 +2850,9 @@ return function(env)
             _scan_hazard_patches()
         end
 
+        _scan_hazard_zones(droppable_scan_due)
+        _scan_electric_floors()
+
         if profile_mark then
             profile_mark = _profile_phase("droppable", profile_mark)
         end
@@ -2913,6 +2919,8 @@ return function(env)
         _reset_pox_gas_state()
         _reset_liquid_area_state()
         _reset_hazard_patch_state()
+        _reset_hazard_zone_state()
+        _reset_electric_floor_state()
         _reset_highlight_outlines()
         mod._overview_mode_active = false
         mod._overview_zoom_range = _normalize_overview_zoom_range(mod:get("overview_zoom_range"))

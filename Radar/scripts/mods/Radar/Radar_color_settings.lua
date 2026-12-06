@@ -311,6 +311,22 @@ _add_radar_color("show_hazard_gas_patches", "radar_hazard_gas", _color(100, 150,
 _add_radar_color("show_hazard_slime_patches", "radar_hazard_slime", _color(110, 200, 160, 50),
     "radar_hazard_slime_color")
 
+-- An electrified floor, while its current runs, is a blue-violet like the arcs on it, apart from
+-- the sky blue of a Voltaic Storm strike, at the patches' opacity.
+_add_radar_color("show_hazard_electric_floors", "radar_hazard_electric_floor", _color(110, 120, 120, 255),
+    "radar_hazard_electric_floor_color")
+
+-- The hazard zones, one colour per hazard under its toggle; a zone's fill takes half of the
+-- colour's opacity and its outline and icon all of it. A Karnak Twins' mine is a warning red, a
+-- Voltaic Storm strike an electric blue and a Dust Vortex the sand it is made of. A barrel's blast
+-- outline takes the colour of its marker instead.
+_add_radar_color("show_hazard_twin_mines", "radar_hazard_twin_mine", _color(220, 255, 45, 35),
+    "radar_hazard_twin_mine_color", "hazard_zone_color_slider_tooltip")
+_add_radar_color("show_hazard_voltaic_storm", "radar_hazard_voltaic_storm", _color(200, 80, 170, 255),
+    "radar_hazard_voltaic_storm_color", "hazard_zone_color_slider_tooltip")
+_add_radar_color("show_hazard_dust_vortex", "radar_hazard_dust_vortex", _color(200, 230, 190, 110),
+    "radar_hazard_dust_vortex_color", "hazard_zone_color_slider_tooltip")
+
 -- The teammate coherency layers, under the coherency toggle. The backplate behind every teammate
 -- is black, which the game gives no player, at the opacity of the game's own interaction marker
 -- backplate. The frame around it takes the teammate's own colour while in coherency, and this
