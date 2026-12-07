@@ -2170,7 +2170,8 @@ do
     check(hazard_source:find("local GRID_TOLERANCE = 0.125", 1, true) ~= nil,
         "a cell may lie more than a network step off its grid point and still be drawn")
 
-    -- The allow-list holds what a capture has shown to hurt players, and nothing else.
+    -- The allow-list holds what a capture has shown to hurt players, and the three hostile patches
+    -- Darktide 1.14.0 added, which its source shows to hurt or slow them, and nothing else.
     local DRAWN = {
         renegade_grenadier_fire_grenade = "FIRE",
         prop_fire = "FIRE",
@@ -2180,16 +2181,19 @@ do
         interrupted_renegade_flamer_backpack = "FIRE",
         cultist_flamer_backpack = "TOX_FIRE",
         interrupted_cultist_flamer_backpack = "TOX_FIRE",
+        grudge_mark_combustion_fire = "FIRE",
         cultist_grenadier_gas = "GAS",
         rotten_armor = "GAS",
         twin_toxic_gas = "GAS",
         twin_gas_phase_toxic_gas = "GAS",
         buildup_twin_toxic_gas = "GAS",
         buildup_twin_toxic_gas_slow = "GAS",
+        grudge_mark_fuming_gas = "GAS",
         beast_of_nurgle_slime = "SLIME",
         havoc_enemy_corruption_liquid = "SLIME",
         prop_corruptor = "SLIME",
         nurgle_slime_world = "SLIME",
+        chaos_poxwalker_spewer_vomit = "SLIME",
     }
     local allow_list = hazard_source:match("local FAMILY_BY_TEMPLATE = {(.-)" .. LF .. "    }") or ""
     local listed = 0
@@ -2199,7 +2203,7 @@ do
         check(DRAWN[name] == family, name .. " is on the allow-list as " .. family)
     end
 
-    check(listed == 18, "the allow-list holds " .. listed .. " templates instead of the 18 a capture has shown")
+    check(listed == 21, "the allow-list holds " .. listed .. " templates instead of the 21 hostile ones")
 
     for _, name in ipairs({
         "fire_grenade", "broker_tox_grenade", "fire_trap", "shock_trap", "promethium",
@@ -2374,12 +2378,20 @@ do
             "loc_breed_display_name_renegade_grenadier",
             "loc_breed_display_name_renegade_flamer",
             "loc_breed_display_name_cultist_flamer",
+            "loc_breed_display_name_chaos_plage_ogryn",
+            "loc_grudge_marks_combustion",
         },
-        show_hazard_gas_patches_tooltip = { "loc_breed_display_name_cultist_grenadier", "loc_havoc_rotten_armor_name" },
+        show_hazard_gas_patches_tooltip = {
+            "loc_breed_display_name_cultist_grenadier",
+            "loc_havoc_rotten_armor_name",
+            "loc_breed_display_name_chaos_plage_ogryn",
+            "loc_grudge_marks_fuming",
+        },
         show_hazard_slime_patches_tooltip = {
             "loc_breed_display_name_chaos_beast_of_nurgle",
             "loc_havoc_enemies_corrupted_name",
             "loc_mission_name_cm_habs",
+            "loc_breed_display_name_poxwalker_spewer",
         },
     }
 
@@ -2390,6 +2402,36 @@ do
             for _, source_key in ipairs(source_keys) do
                 check(text:find(source_key, 1, true) ~= nil, key .. " (" .. language .. "): does not name " .. source_key)
             end
+        end
+    end
+
+    -- A Plague Ogryn is a source only with its Blight Mark, named as the enemy with the mark in
+    -- brackets, full width in Japanese and Chinese, and without the full stop a game name may end with.
+    local previous_localize = _G.Localize
+
+    _G.Localize = function(key)
+        return tostring(key) .. "."
+    end
+
+    local stopped_localization = assert(loadfile("Radar/scripts/mods/Radar/Radar_localization.lua"))()
+
+    _G.Localize = previous_localize
+
+    for _, pair in ipairs({
+        { "show_hazard_fire_patches_tooltip", "loc_grudge_marks_combustion" },
+        { "show_hazard_gas_patches_tooltip", "loc_grudge_marks_fuming" },
+    }) do
+        for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+            local wide = language == "ja" or language == "zh-cn" or language == "zh-tw"
+            local name = "loc_breed_display_name_chaos_plage_ogryn" .. (wide and "（" or " (") .. pair[2]
+                .. (wide and "）" or ")")
+            local text = localization[pair[1]][language] or ""
+            local stopped = stopped_localization[pair[1]][language] or ""
+
+            check(text:find(name, 1, true) ~= nil and stopped:find(name, 1, true) ~= nil,
+                pair[1] .. " (" .. language .. "): does not name the Plague Ogryn with its Blight Mark in brackets")
+            check(select(2, text:gsub("loc_breed_display_name_chaos_plage_ogryn", "")) == 1,
+                pair[1] .. " (" .. language .. "): names the Plague Ogryn apart from its Blight Mark")
         end
     end
 
@@ -2491,6 +2533,19 @@ do
         'rawget(extension, "_content")',
         'rawget(extension, "_trigger_timer")',
         'local HAZARD_PROP_SETTINGS_PATH = "scripts/settings/hazard_prop/hazard_prop_settings"',
+        'local BOSS_SYSTEM_NAME = "boss_system"',
+        'local DANCE_BREED_NAME = "renegade_wizard"',
+        'local DANCE_FIELD_SAFE_RING = "safe_zone"',
+        'local DANCE_FIELD_CENTER = "center_position"',
+        'local DANCE_FIELD_BURNING = "should_play_damage_vfx"',
+        'local DANCE_FIELD_STOPPING = "dance_is_stopping"',
+        'local DANCE_ACTIONS_PATH = "scripts/settings/breed/breed_actions/renegade/renegade_wizard_actions"',
+        "dance.circle_settings",
+        "ring.inner_radius",
+        "ring.outer_radius",
+        "dance.anim_damage_timings",
+        "dance.anim_duration",
+        "dance.delay",
     }) do
         check(zones_source:find(read, 1, true) ~= nil, "the hazard zones do not read " .. read)
     end
@@ -2504,6 +2559,10 @@ do
         1, true) ~= nil and zones_source:find("    local BARREL_FUSE_TIME = 3" .. LF, 1, true) ~= nil
         and hazard_renderer_source:find("local BARREL_FUSE_TIME = 3" .. LF, 1, true) ~= nil,
         "the hazard zones' fallbacks are not the game's values of 1.13.4")
+    check(zones_source:find("    local DEFAULT_DANCE_RING_EDGES = { 3, 8, 13.5, 19, 24.5 }" .. LF, 1, true) ~= nil
+        and zones_source:find("    local DEFAULT_DANCE_BURN_TIME = 4.8333" .. LF
+            .. "    local DEFAULT_DANCE_WAVE_TIME = 8" .. LF, 1, true) ~= nil,
+        "Rodin Karnak's dance falls back to other rings or times than the game's of 1.14.0")
 
     -- A barrel's fuse reaches its marker through the radar target, and the HUD draws the flash the
     -- hazard layer makes; the outline sits where the marker does.
@@ -2546,8 +2605,11 @@ do
         and hazard_renderer_source:find("local FLASH_RGB = { " .. potential_default .. " }" .. LF, 1, true) ~= nil,
         "a flash is not the yellow of the Pox Gas indicator")
     check(hazard_renderer_source:find("local ZONE_FILL_MODES = { FILL_UP_TO_RING, FILL_OWN_RADIUS, FILL_BAND_TO_RING, "
-        .. "FILL_OWN_RADIUS, FILL_OWN_RADIUS }" .. LF, 1, true) ~= nil,
-        "a mine is not filled up to its blast outline, or a vortex's grab zone does not run on to its pull outline")
+        .. "FILL_OWN_RADIUS, FILL_OWN_RADIUS," .. LF .. "    FILL_AROUND_RING }" .. LF, 1, true) ~= nil,
+        "a mine is not filled up to its blast outline, a vortex's grab zone does not run on to its pull outline, "
+            .. "or a dance is not filled around its safe ring")
+    check(hazard_renderer_source:find("local ZONE_ICON_KINDS = { true, true, true, false, false, false }" .. LF, 1,
+        true) ~= nil, "the zone icons are not on the mines, the strikes and the vortices alone")
     check(hazard_renderer_source:find('local ZONE_ICON = "content/ui/materials/icons/circumstances/placeholder"' .. LF,
         1, true) ~= nil and hazard_renderer_source:find("local ZONE_ICONS", 1, true) == nil,
         "the mine, strike and vortex zones do not share the warning icon")
@@ -2558,8 +2620,10 @@ do
         { "show_hazard_twin_mines", "radar_hazard_twin_mine" },
         { "show_hazard_voltaic_storm", "radar_hazard_voltaic_storm" },
         { "show_hazard_dust_vortex", "radar_hazard_dust_vortex" },
+        { "show_hazard_spillway_rings", "radar_hazard_spillway_rings", true },
     }
     local fallbacks = ""
+    local late_fallbacks = ""
 
     for _, pair in ipairs(ZONE_SETTINGS) do
         local setting_id, prefix = pair[1], pair[2]
@@ -2586,7 +2650,13 @@ do
             end
         end
 
-        fallbacks = fallbacks .. LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
+        local fallback = LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
+
+        if pair[3] then
+            late_fallbacks = late_fallbacks .. fallback
+        else
+            fallbacks = fallbacks .. fallback
+        end
     end
 
     for _, kind in ipairs({ "hazard_explosive_barrel", "hazard_fire_barrel" }) do
@@ -2595,10 +2665,12 @@ do
         fallbacks = fallbacks .. LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
     end
 
-    check(hazard_renderer_source:match("local ZONE_FALLBACK_COLORS = {(.-)" .. LF .. "}") == fallbacks,
-        "the hazard layer's zone fallbacks are not the three zone colours and the two barrel marker colours")
+    check(hazard_renderer_source:match("local ZONE_FALLBACK_COLORS = {(.-)" .. LF .. "}")
+        == fallbacks .. late_fallbacks,
+        "the hazard layer's zone fallbacks are not the three zone colours, the two barrel marker colours and the "
+            .. "colour of Rodin Karnak's rings")
     check(hazard_renderer_source:find('local ZONE_MARKER_KINDS = { false, false, false, "hazard_explosive_barrel", '
-        .. '"hazard_fire_barrel" }', 1, true) ~= nil,
+        .. '"hazard_fire_barrel", false }', 1, true) ~= nil,
         "a barrel's outline does not take its marker's colour")
 
     -- The storm and the vortex are titled with the game's own names, and the mine option names the
@@ -2609,6 +2681,7 @@ do
 
     for _, key in ipairs({
         "show_hazard_twin_mines",
+        "show_hazard_spillway_rings",
         "explosive_barrel_blast_zone",
         "explosive_barrel_blast_zone_tooltip",
         "fire_barrel_blast_zone",

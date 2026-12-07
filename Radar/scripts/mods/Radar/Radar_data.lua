@@ -2233,6 +2233,11 @@ return {
                                     type = "checkbox",
                                     default_value = true,
                                 },
+                                {
+                                    setting_id = "show_hazard_spillway_rings",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
                             },
                         },
                         {

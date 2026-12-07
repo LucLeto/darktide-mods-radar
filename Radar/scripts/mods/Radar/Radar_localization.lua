@@ -675,6 +675,20 @@ local _color_label_texts = {
         ["zh-cn"] = "沙尘漩涡颜色",
         ["zh-tw"] = "沙塵漩渦顏色",
     },
+    radar_hazard_spillway_rings = {
+        en = "Ring color",
+        fr = "Couleur des anneaux",
+        de = "Ring-Farbe",
+        it = "Colore degli anelli",
+        es = "Color de los anillos",
+        pl = "Kolor pierścieni",
+        ["pt-br"] = "Cor dos anéis",
+        ru = "Цвет колец",
+        ja = "リングの色",
+        ko = "고리 색상",
+        ["zh-cn"] = "圆环颜色",
+        ["zh-tw"] = "圓環顏色",
+    },
     auspex_background = {
         en = "Auspex background color",
         fr = "Couleur d'arriere-plan Auspex",
@@ -1552,11 +1566,20 @@ local _text_corruptors = {
     ["zh-tw"] = "腐化者",
 }
 
+--- Returns a game name in the game's current language, without a full stop or an exclamation mark at its end.
+-- string: key game localization key
+-- treturn: string
+local function _game_name(key)
+    return (string.gsub(Localize(key), "[%.!]+$", ""))
+end
+
 --- Builds the tooltip of a hazard patch option; its text followed by the names of its sources.
--- A source is a game localization key, named in the game's current language, or texts by language
--- code. A full stop or an exclamation mark the game ends a name with is left out of the list.
+-- A source is a game localization key, named in the game's current language, texts by language
+-- code, or a pair of game keys, an enemy and the Blight Mark that makes it a source, named as the
+-- enemy with the mark in brackets. A full stop or an exclamation mark the game ends a name with is
+-- left out of the list.
 -- tab: texts tooltip text by language code, ending where the list of sources begins
--- tab: sources game localization keys and texts by language code
+-- tab: sources game localization keys, texts by language code and pairs of game keys
 -- treturn: tab texts by language code
 local function _hazard_patch_tooltip(texts, sources)
     local tooltip = {}
@@ -1569,7 +1592,14 @@ local function _hazard_patch_tooltip(texts, sources)
         for s = 1, #sources do
             local source = sources[s]
 
-            names[s] = type(source) == "table" and source[language] or (string.gsub(Localize(source), "[%.!]+$", ""))
+            if type(source) ~= "table" then
+                names[s] = _game_name(source)
+            elseif source[1] ~= nil then
+                names[s] = _game_name(source[1]) .. (wide and "（" or " (") .. _game_name(source[2])
+                    .. (wide and "）" or ")")
+            else
+                names[s] = source[language]
+            end
         end
 
         tooltip[language] = texts[language] .. table.concat(names, wide and "、" or ", ") .. (wide and "。" or ".")
@@ -1653,6 +1683,7 @@ return {
     radar_hazard_twin_mine_color = _color_label_text("radar_hazard_twin_mine"),
     radar_hazard_voltaic_storm_color = _color_label_text("radar_hazard_voltaic_storm"),
     radar_hazard_dust_vortex_color = _color_label_text("radar_hazard_dust_vortex"),
+    radar_hazard_spillway_rings_color = _color_label_text("radar_hazard_spillway_rings"),
     enemy_boss_marker_color = _color_label_text("enemy_boss_marker"),
     enemy_boss_background_color = _color_label_text("enemy_boss_background"),
     enemy_marked_background_color = _color_label_text("enemy_marked_background"),
@@ -2298,6 +2329,7 @@ return {
         _text_fire_barrels,
         "loc_breed_display_name_renegade_flamer",
         "loc_breed_display_name_cultist_flamer",
+        { "loc_breed_display_name_chaos_plage_ogryn", "loc_grudge_marks_combustion" },
     }),
     show_hazard_gas_patches = {
         en = "Gas patches",
@@ -2330,6 +2362,7 @@ return {
         "loc_breed_display_name_cultist_grenadier",
         _text_karnak_twins,
         "loc_havoc_rotten_armor_name",
+        { "loc_breed_display_name_chaos_plage_ogryn", "loc_grudge_marks_fuming" },
     }),
     show_hazard_slime_patches = {
         en = "Slime patches",
@@ -2346,23 +2379,24 @@ return {
         ["zh-tw"] = "黏液區域",
     },
     show_hazard_slime_patches_tooltip = _hazard_patch_tooltip({
-        en = "Draws the slime that enemies leave behind or a mission pours out, where the game counts the floor as covered, and removes it when the game does. Works with every map geometry source and without one. Slime on another floor is drawn fainter, and beyond the floor ranges not at all. Sources: ",
-        fr = "Dessine la vase laissée par les ennemis ou répandue par une mission, là où le jeu considère le sol comme recouvert, et la retire quand le jeu la retire. Fonctionne avec chaque source de géométrie de la carte et sans aucune. La vase d'un autre étage est dessinée plus pâle, et pas du tout au-delà des portées d'étages. Sources : ",
-        de = "Zeichnet den Schleim, den Gegner hinterlassen oder eine Mission ausschüttet, dort, wo das Spiel den Boden als bedeckt wertet, und entfernt ihn, sobald das Spiel ihn entfernt. Funktioniert mit jeder Quelle der Kartengeometrie und auch ohne. Schleim auf einer anderen Etage wird blasser gezeichnet, außerhalb der Etagen-Reichweiten gar nicht. Quellen: ",
-        it = "Disegna la melma lasciata dai nemici o riversata da una missione, dove il gioco considera il pavimento coperto, e la rimuove quando la rimuove il gioco. Funziona con ogni sorgente della geometria della mappa e anche senza. La melma su un altro piano viene disegnata più tenue, e oltre le portate dei piani non viene disegnata. Fonti: ",
-        es = "Dibuja la baba que dejan los enemigos o que derrama una misión, donde el juego considera el suelo cubierto, y la quita cuando el juego la quita. Funciona con cualquier fuente de la geometría del mapa y también sin ninguna. La baba de otro piso se dibuja más tenue, y más allá de los alcances de pisos no se dibuja. Fuentes: ",
-        pl = "Rysuje maź pozostawioną przez wrogów lub wylewaną przez misję, tam gdzie gra uznaje podłogę za pokrytą, i usuwa ją, gdy usuwa ją gra. Działa z każdym źródłem geometrii mapy, a także bez niego. Maź na innym piętrze jest rysowana słabiej, a poza zasięgami pięter wcale. Źródła: ",
-        ["pt-br"] = "Desenha a gosma deixada por inimigos ou despejada por uma missão, onde o jogo considera o piso coberto, e a remove quando o jogo a remove. Funciona com qualquer fonte da geometria do mapa e também sem nenhuma. A gosma em outro andar é desenhada mais tênue, e além dos alcances de andares não é desenhada. Fontes: ",
-        ru = "Отрисовывает слизь, оставленную врагами или изливаемую на миссии, там, где игра считает пол покрытым, и убирает её, когда её убирает игра. Работает с любым источником геометрии карты и без него. Слизь на другом этаже отрисовывается бледнее, а за пределами диапазонов этажей не отрисовывается. Источники: ",
-        ja = "敵が残したスライムやミッションで噴き出すスライムを、ゲームが床を覆われていると判定する範囲に描画し、ゲームが消すと同時に消します。どのマップジオメトリのソースでも、ソースなしでも動作します。別の階のスライムは薄く描画され、階の範囲外では描画されません。発生源: ",
-        ko = "적이 남기거나 임무에서 쏟아져 나오는 점액을 게임이 바닥이 덮였다고 판정하는 곳에 그리고, 게임이 없애면 함께 지웁니다. 모든 맵 지오메트리 소스에서, 그리고 소스 없이도 작동합니다. 다른 층의 점액은 더 옅게 그려지며, 층 범위를 벗어나면 그려지지 않습니다. 발생원: ",
-        ["zh-cn"] = "在游戏判定地面被覆盖的位置绘制敌人留下或任务中涌出的黏液，并在游戏移除时一并移除。适用于任何地图几何来源，也可在没有来源时使用。其他楼层的黏液会以更淡的方式绘制，超出楼层范围则不绘制。来源：",
-        ["zh-tw"] = "在遊戲判定地面被覆蓋的位置繪製敵人留下或任務中湧出的黏液，並在遊戲移除時一併移除。適用於任何地圖幾何來源，也可在沒有來源時使用。其他樓層的黏液會以更淡的方式繪製，超出樓層範圍則不繪製。來源：",
+        en = "Draws the slime that enemies leave behind or a mission pours out, where the game counts the floor as covered, and removes it when the game does. Works with every map geometry source and without one. Slime on another floor is drawn fainter, and beyond the floor ranges not at all. A Poxwalker Spewer's vomit slows instead of hurting. Sources: ",
+        fr = "Dessine la vase laissée par les ennemis ou répandue par une mission, là où le jeu considère le sol comme recouvert, et la retire quand le jeu la retire. Fonctionne avec chaque source de géométrie de la carte et sans aucune. La vase d'un autre étage est dessinée plus pâle, et pas du tout au-delà des portées d'étages. Le vomi d'un Cracheur scrofuleux ralentit au lieu de blesser. Sources : ",
+        de = "Zeichnet den Schleim, den Gegner hinterlassen oder eine Mission ausschüttet, dort, wo das Spiel den Boden als bedeckt wertet, und entfernt ihn, sobald das Spiel ihn entfernt. Funktioniert mit jeder Quelle der Kartengeometrie und auch ohne. Schleim auf einer anderen Etage wird blasser gezeichnet, außerhalb der Etagen-Reichweiten gar nicht. Das Erbrochene eines Seuchenwandler-Speiers verlangsamt, statt zu verletzen. Quellen: ",
+        it = "Disegna la melma lasciata dai nemici o riversata da una missione, dove il gioco considera il pavimento coperto, e la rimuove quando la rimuove il gioco. Funziona con ogni sorgente della geometria della mappa e anche senza. La melma su un altro piano viene disegnata più tenue, e oltre le portate dei piani non viene disegnata. Il vomito di uno Sputatore Pestevagante rallenta invece di ferire. Fonti: ",
+        es = "Dibuja la baba que dejan los enemigos o que derrama una misión, donde el juego considera el suelo cubierto, y la quita cuando el juego la quita. Funciona con cualquier fuente de la geometría del mapa y también sin ninguna. La baba de otro piso se dibuja más tenue, y más allá de los alcances de pisos no se dibuja. El vómito de un Regurgitador Plagabundo ralentiza en lugar de herir. Fuentes: ",
+        pl = "Rysuje maź pozostawioną przez wrogów lub wylewaną przez misję, tam gdzie gra uznaje podłogę za pokrytą, i usuwa ją, gdy usuwa ją gra. Działa z każdym źródłem geometrii mapy, a także bez niego. Maź na innym piętrze jest rysowana słabiej, a poza zasięgami pięter wcale. Wymiociny Plującego wysypkołaza spowalniają zamiast ranić. Źródła: ",
+        ["pt-br"] = "Desenha a gosma deixada por inimigos ou despejada por uma missão, onde o jogo considera o piso coberto, e a remove quando o jogo a remove. Funciona com qualquer fonte da geometria do mapa e também sem nenhuma. A gosma em outro andar é desenhada mais tênue, e além dos alcances de andares não é desenhada. O vômito de um Cuspidor de Peste-Ambulante desacelera em vez de ferir. Fontes: ",
+        ru = "Отрисовывает слизь, оставленную врагами или изливаемую на миссии, там, где игра считает пол покрытым, и убирает её, когда её убирает игра. Работает с любым источником геометрии карты и без него. Слизь на другом этаже отрисовывается бледнее, а за пределами диапазонов этажей не отрисовывается. Рвота чумного ходока-изрыгателя замедляет, а не ранит. Источники: ",
+        ja = "敵が残したスライムやミッションで噴き出すスライムを、ゲームが床を覆われていると判定する範囲に描画し、ゲームが消すと同時に消します。どのマップジオメトリのソースでも、ソースなしでも動作します。別の階のスライムは薄く描画され、階の範囲外では描画されません。ポクスウォーカー・スピューワーの吐瀉物はダメージを与えず、移動を遅くします。発生源: ",
+        ko = "적이 남기거나 임무에서 쏟아져 나오는 점액을 게임이 바닥이 덮였다고 판정하는 곳에 그리고, 게임이 없애면 함께 지웁니다. 모든 맵 지오메트리 소스에서, 그리고 소스 없이도 작동합니다. 다른 층의 점액은 더 옅게 그려지며, 층 범위를 벗어나면 그려지지 않습니다. 폭스워커 스퓨어의 토사물은 피해를 주지 않고 느리게 만듭니다. 발생원: ",
+        ["zh-cn"] = "在游戏判定地面被覆盖的位置绘制敌人留下或任务中涌出的黏液，并在游戏移除时一并移除。适用于任何地图几何来源，也可在没有来源时使用。其他楼层的黏液会以更淡的方式绘制，超出楼层范围则不绘制。瘟疫行者喷吐者的呕吐物不会造成伤害，只会减速。来源：",
+        ["zh-tw"] = "在遊戲判定地面被覆蓋的位置繪製敵人留下或任務中湧出的黏液，並在遊戲移除時一併移除。適用於任何地圖幾何來源，也可在沒有來源時使用。其他樓層的黏液會以更淡的方式繪製，超出樓層範圍則不繪製。瘟疫行者噴吐者的嘔吐物不會造成傷害，只會減速。來源：",
     }, {
         "loc_breed_display_name_chaos_beast_of_nurgle",
         "loc_havoc_enemies_corrupted_name",
         _text_corruptors,
         "loc_mission_name_cm_habs",
+        "loc_breed_display_name_poxwalker_spewer",
     }),
     show_hazard_electric_floors = {
         en = "Electrified floors",
@@ -2449,6 +2483,34 @@ return {
         ko = "원정의 먼지 회오리를 이동에 맞춰 그립니다. 채워진 구역은 플레이어를 붙잡아 회전시킨 뒤 멀리 내던지는 범위, 외곽선까지의 더 투명한 띠는 플레이어를 끌어당기는 범위, 옅은 외곽선은 플레이어를 느리게 만드는 범위입니다. 회오리가 생겨나는 동안과 사라지는 동안에는 옅게 그려집니다. 모든 맵 지오메트리 소스에서, 그리고 소스 없이도 작동합니다. 회오리는 끌어당기는 힘이 내가 있는 높이에 닿을 수 있는 동안 층 범위를 벗어나도 본래 색상으로 그려지며, 닿지 않을 만큼 위나 아래에 있으면 더 옅게 그려지고, 층 범위를 벗어나면 그려지지 않습니다.",
         ["zh-cn"] = "随着移动绘制探险中的沙尘漩涡。填充区域是它抓住玩家、使其旋转并远远抛出的范围，延伸到轮廓的更透明环带是它把玩家拉近的范围，淡色轮廓是它使玩家减速的范围。漩涡在形成和消散期间以淡色绘制。适用于任何地图几何来源，也可在没有来源时使用。只要漩涡的拉力能波及你所在的高度，它就会以完整颜色绘制，即使超出楼层范围；更高或更低时以更淡的方式绘制，超出楼层范围则不绘制。",
         ["zh-tw"] = "隨著移動繪製探索中的沙塵漩渦。填充區域是它抓住玩家、使其旋轉並遠遠拋出的範圍，延伸到輪廓的更透明環帶是它把玩家拉近的範圍，淡色輪廓是它使玩家減速的範圍。漩渦在形成和消散期間以淡色繪製。適用於任何地圖幾何來源，也可在沒有來源時使用。只要漩渦的拉力能波及你所在的高度，它就會以完整顏色繪製，即使超出樓層範圍；更高或更低時以更淡的方式繪製，超出樓層範圍則不繪製。",
+    },
+    show_hazard_spillway_rings = {
+        en = "Rodin Karnak's rings",
+        fr = "Anneaux de Rodin Karnak",
+        de = "Ringe von Rodin Karnak",
+        it = "Anelli di Rodin Karnak",
+        es = "Anillos de Rodin Karnak",
+        pl = "Pierścienie Rodina Karnaka",
+        ["pt-br"] = "Anéis de Rodin Karnak",
+        ru = "Кольца Родина Карнака",
+        ja = "ロディン・カルナックのリング",
+        ko = "로딘 카르낙의 고리",
+        ["zh-cn"] = "罗丁·卡纳克的圆环",
+        ["zh-tw"] = "羅丁．卡納克的圓環",
+    },
+    show_hazard_spillway_rings_tooltip = {
+        en = "Draws the four rings of the dance of Rodin Karnak, the boss of Spillway. In each wave of the dance one ring is safe, and about five seconds later the floor burns everywhere else. The safe ring is left empty between its two outlines, which flash until the floor burns, faster as it nears; the rest is filled, faint until the floor burns and in full while it burns. The middle burns for the whole dance and is filled in full. A dance already running when you join, or when this option is switched on, is drawn from its next wave, and so is a wave that began while the radar was not running, such as just after you died or while the radar was off. Works with every map geometry source and without one. The game measures the rings from the middle in every direction, so each ring is drawn where it meets your height: above or below the middle the rings lie closer to it, from 3 m up or down the middle no longer burns you and is filled like the rest, and farther up or down than the outermost ring reaches, no ring is safe and nothing is drawn.",
+        fr = "Dessine les quatre anneaux de la danse de Rodin Karnak, le boss de Déversoir. À chaque vague de la danse, un anneau est sûr, et environ cinq secondes plus tard le sol brûle partout ailleurs. L'anneau sûr reste vide entre ses deux contours, qui clignotent jusqu'à ce que le sol brûle, de plus en plus vite à mesure que ce moment approche ; le reste est rempli, pâle jusqu'à ce que le sol brûle et plein pendant qu'il brûle. Le centre brûle pendant toute la danse et est rempli en plein. Une danse déjà en cours quand vous rejoignez la partie, ou quand cette option est activée, est dessinée à partir de sa vague suivante, tout comme une vague commencée pendant que le radar ne fonctionnait pas, par exemple juste après votre mort ou pendant que le radar était désactivé. Fonctionne avec chaque source de géométrie de la carte et sans aucune. Le jeu mesure les anneaux depuis le centre dans toutes les directions, donc chaque anneau est dessiné là où il croise votre hauteur : au-dessus ou en dessous du centre, les anneaux en sont plus proches, à partir de 3 m plus haut ou plus bas le centre ne vous brûle plus et est rempli comme le reste, et plus haut ou plus bas que ne porte l'anneau extérieur, aucun anneau n'est sûr et rien n'est dessiné.",
+        de = "Zeichnet die vier Ringe des Tanzes von Rodin Karnak, dem Boss von Überlauf. In jeder Welle des Tanzes ist ein Ring sicher, und etwa fünf Sekunden später brennt der Boden überall sonst. Der sichere Ring bleibt zwischen seinen beiden Umrissen leer, die blinken, bis der Boden brennt, und zwar umso schneller, je näher der Brand rückt; der Rest ist gefüllt, blass, bis der Boden brennt, und voll, solange er brennt. Die Mitte brennt während des ganzen Tanzes und ist voll gefüllt. Ein Tanz, der beim Beitreten oder beim Einschalten dieser Option schon läuft, wird ab seiner nächsten Welle gezeichnet, ebenso eine Welle, die begann, während das Radar nicht lief, etwa kurz nach deinem Tod oder während das Radar ausgeschaltet war. Funktioniert mit jeder Quelle der Kartengeometrie und auch ohne. Das Spiel misst die Ringe von der Mitte aus in alle Richtungen, daher wird jeder Ring dort gezeichnet, wo er deine Höhe schneidet: über oder unter der Mitte liegen die Ringe näher an ihr, ab 3 m darüber oder darunter verbrennt dich die Mitte nicht mehr und wird wie der Rest gefüllt, und weiter oben oder unten, als der äußerste Ring reicht, ist kein Ring sicher und es wird nichts gezeichnet.",
+        it = "Disegna i quattro anelli della danza di Rodin Karnak, il boss di Sfioratore. A ogni ondata della danza un anello è sicuro, e circa cinque secondi dopo il pavimento brucia ovunque altrove. L'anello sicuro resta vuoto tra i suoi due contorni, che lampeggiano finché il pavimento non brucia, sempre più rapidamente man mano che quel momento si avvicina; il resto è riempito, tenue finché il pavimento non brucia e pieno mentre brucia. Il centro brucia per tutta la danza ed è riempito pieno. Una danza già in corso quando ti unisci alla partita, o quando questa opzione viene attivata, viene disegnata dalla sua ondata successiva, così come un'ondata iniziata mentre il radar non era attivo, ad esempio subito dopo la tua morte o con il radar spento. Funziona con ogni sorgente della geometria della mappa e anche senza. Il gioco misura gli anelli dal centro in ogni direzione, quindi ogni anello viene disegnato dove incontra la tua altezza: sopra o sotto il centro gli anelli gli sono più vicini, da 3 m più in alto o più in basso il centro non ti brucia più ed è riempito come il resto, e più in alto o più in basso di quanto arrivi l'anello più esterno nessun anello è sicuro e non viene disegnato nulla.",
+        es = "Dibuja los cuatro anillos de la danza de Rodin Karnak, el jefe de Aliviadero. En cada oleada de la danza un anillo es seguro, y unos cinco segundos después el suelo arde en todas partes menos en él. El anillo seguro queda vacío entre sus dos contornos, que parpadean hasta que el suelo arde, cada vez más rápido a medida que se acerca ese momento; el resto se rellena, tenue hasta que el suelo arde y pleno mientras arde. El centro arde durante toda la danza y se rellena pleno. Una danza que ya esté en curso cuando te unas a la partida, o cuando se active esta opción, se dibuja desde su siguiente oleada, igual que una oleada que empezó mientras el radar no funcionaba, por ejemplo justo tras tu muerte o con el radar apagado. Funciona con cualquier fuente de la geometría del mapa y también sin ninguna. El juego mide los anillos desde el centro en todas las direcciones, así que cada anillo se dibuja donde corta tu altura: por encima o por debajo del centro los anillos quedan más cerca de él, a partir de 3 m más arriba o más abajo el centro ya no te quema y se rellena como el resto, y más arriba o más abajo de donde llega el anillo más exterior ningún anillo es seguro y no se dibuja nada.",
+        pl = "Rysuje cztery pierścienie tańca Rodina Karnaka, bossa misji Przelew. W każdej fali tańca jeden pierścień jest bezpieczny, a około pięć sekund później podłoga płonie wszędzie indziej. Bezpieczny pierścień pozostaje pusty między swoimi dwoma obrysami, które migają, aż podłoga zapłonie, coraz szybciej w miarę zbliżania się tej chwili; reszta jest wypełniona, słabo do chwili zapłonu podłogi i w pełni, dopóki płonie. Środek płonie przez cały taniec i jest wypełniony w pełni. Taniec, który już trwa, gdy dołączasz do gry lub gdy ta opcja zostaje włączona, jest rysowany od jego następnej fali, podobnie jak fala, która zaczęła się, gdy radar nie działał, na przykład tuż po śmierci lub przy wyłączonym radarze. Działa z każdym źródłem geometrii mapy, a także bez niego. Gra mierzy pierścienie od środka we wszystkich kierunkach, więc każdy pierścień jest rysowany tam, gdzie przecina twoją wysokość: nad środkiem lub pod nim pierścienie leżą bliżej niego, od 3 m wyżej lub niżej środek już cię nie pali i jest wypełniony jak reszta, a wyżej lub niżej, niż sięga najbardziej zewnętrzny pierścień, żaden pierścień nie jest bezpieczny i nic nie jest rysowane.",
+        ["pt-br"] = "Desenha os quatro anéis da dança de Rodin Karnak, o chefe de Vertedouro. Em cada onda da dança um anel é seguro, e cerca de cinco segundos depois o piso queima em todo o resto. O anel seguro fica vazio entre seus dois contornos, que piscam até o piso queimar, cada vez mais rápido conforme esse momento se aproxima; o resto é preenchido, tênue até o piso queimar e pleno enquanto queima. O centro queima durante toda a dança e é preenchido pleno. Uma dança que já esteja em andamento quando você entra na partida, ou quando esta opção é ativada, é desenhada a partir da sua próxima onda, assim como uma onda que começou enquanto o radar não funcionava, por exemplo logo após a sua morte ou com o radar desligado. Funciona com qualquer fonte da geometria do mapa e também sem nenhuma. O jogo mede os anéis a partir do centro em todas as direções, então cada anel é desenhado onde cruza a altura em que você está: acima ou abaixo do centro os anéis ficam mais perto dele, a partir de 3 m acima ou abaixo o centro não queima mais você e é preenchido como o resto, e mais acima ou mais abaixo do que alcança o anel mais externo nenhum anel é seguro e nada é desenhado.",
+        ru = "Отрисовывает четыре кольца танца Родина Карнака, босса миссии «Водоотвод». В каждой волне танца одно кольцо безопасно, а примерно через пять секунд пол горит везде, кроме него. Безопасное кольцо остаётся пустым между двумя своими контурами, которые мигают, пока пол не загорится, тем быстрее, чем ближе этот момент; остальное заполнено: бледно, пока пол не загорится, и полностью, пока он горит. Центр горит весь танец и заполнен полностью. Танец, который уже идёт, когда вы присоединяетесь к игре или включаете эту опцию, отрисовывается с его следующей волны, как и волна, начавшаяся, пока радар не работал, например сразу после вашей смерти или при выключенном радаре. Работает с любым источником геометрии карты и без него. Игра измеряет кольца от центра во всех направлениях, поэтому каждое кольцо отрисовывается там, где оно пересекает вашу высоту: выше или ниже центра кольца лежат ближе к нему, начиная с 3 м выше или ниже центр вас больше не обжигает и заполняется как остальное, а выше или ниже, чем достаёт внешнее кольцо, ни одно кольцо не безопасно и ничего не отрисовывается.",
+        ja = "放水路のボス、ロディン・カルナックの舞踏の4つのリングを描画します。舞踏の各ウェーブではリングが1つだけ安全になり、約5秒後にそれ以外のすべての床が燃えます。安全なリングは2本の輪郭の間が空白のまま残り、輪郭は床が燃えるまで点滅し、その時が近づくほど速くなります。それ以外は塗りつぶされ、床が燃えるまでは薄く、燃えている間は本来の色で描画されます。中心は舞踏の間ずっと燃えており、本来の色で塗りつぶされます。参加した時やこのオプションをオンにした時にすでに始まっている舞踏は、次のウェーブから描画されます。死亡直後やレーダーがオフの間など、レーダーが動いていない間に始まったウェーブも同様です。どのマップジオメトリのソースでも、ソースなしでも動作します。ゲームはリングを中心からあらゆる方向に測るため、各リングは自分のいる高さと交わる位置に描画されます。中心より上や下ではリングは中心に近づき、中心から3 m以上上や下では中心の炎は届かず、他と同じように塗りつぶされ、一番外側のリングが届かないほど上や下では安全なリングはなく、何も描画されません。",
+        ko = "스필웨이의 보스 로딘 카르낙이 추는 춤의 네 고리를 그립니다. 춤의 각 웨이브마다 고리 하나가 안전하며, 약 5초 뒤에 그 밖의 모든 바닥이 불탑니다. 안전한 고리는 두 외곽선 사이가 비어 있으며, 외곽선은 바닥이 불타기 전까지 깜박이고 그때가 다가올수록 더 빨라집니다. 나머지는 채워지며, 바닥이 불타기 전까지는 옅게, 불타는 동안에는 본래 색상으로 그려집니다. 중심은 춤이 이어지는 내내 불타며 본래 색상으로 채워집니다. 참가하거나 이 옵션을 켤 때 이미 진행 중인 춤은 다음 웨이브부터 그려지며, 사망 직후나 레이더가 꺼져 있던 동안처럼 레이더가 작동하지 않는 사이에 시작된 웨이브도 마찬가지입니다. 모든 맵 지오메트리 소스에서, 그리고 소스 없이도 작동합니다. 게임은 고리를 중심에서 모든 방향으로 재므로, 각 고리는 내가 있는 높이와 만나는 곳에 그려집니다. 중심보다 위나 아래에서는 고리가 중심에 더 가까워지며, 3 m 이상 위나 아래에서는 중심이 더 이상 나를 불태우지 않아 나머지처럼 채워지고, 가장 바깥 고리가 닿지 않을 만큼 위나 아래에서는 안전한 고리가 없고 아무것도 그려지지 않습니다.",
+        ["zh-cn"] = "绘制泄洪道首领罗丁·卡纳克舞蹈的四个圆环。舞蹈的每一波中只有一个圆环是安全的，大约五秒后其他所有地面都会燃烧。安全圆环在两条轮廓之间保持空白，轮廓会闪烁直到地面燃烧，越临近闪得越快；其余部分会被填充，地面燃烧前以淡色绘制，燃烧期间以完整颜色绘制。中心在整个舞蹈期间持续燃烧，以完整颜色填充。加入游戏或开启此选项时已在进行的舞蹈会从下一波开始绘制；在雷达未运行期间（例如刚阵亡时或雷达关闭时）开始的一波也是如此。适用于任何地图几何来源，也可在没有来源时使用。游戏从中心向所有方向测量圆环，因此每个圆环都绘制在它与你所在高度相交的位置：在中心上方或下方，圆环会更靠近中心；高出或低于中心3米以上时，中心不再灼烧你，并像其余部分一样填充；若比最外层圆环所及的范围更高或更低，则没有安全的圆环，也不会绘制任何内容。",
+        ["zh-tw"] = "繪製溢洪道首領羅丁．卡納克舞蹈的四個圓環。舞蹈的每一波中只有一個圓環是安全的，大約五秒後其他所有地面都會燃燒。安全圓環在兩條輪廓之間保持空白，輪廓會閃爍直到地面燃燒，越臨近閃得越快；其餘部分會被填充，地面燃燒前以淡色繪製，燃燒期間以完整顏色繪製。中心在整個舞蹈期間持續燃燒，以完整顏色填充。加入遊戲或開啟此選項時已在進行的舞蹈會從下一波開始繪製；在雷達未運行期間（例如剛陣亡時或雷達關閉時）開始的一波也是如此。適用於任何地圖幾何來源，也可在沒有來源時使用。遊戲從中心向所有方向測量圓環，因此每個圓環都繪製在它與你所在高度相交的位置：在中心上方或下方，圓環會更靠近中心；高出或低於中心3公尺以上時，中心不再灼燒你，並像其餘部分一樣填充；若比最外層圓環所及的範圍更高或更低，則沒有安全的圓環，也不會繪製任何內容。",
     },
     expedition_tech_remnants_group = {
         en = "Tech-Remnants",

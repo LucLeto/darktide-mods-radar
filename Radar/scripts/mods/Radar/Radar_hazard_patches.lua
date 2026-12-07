@@ -20,8 +20,9 @@
 -- filled cell is therefore snapped onto the grid by its offset from the unit, a grid position is
 -- counted once, and every row's run of filled cells becomes one rectangle that carries the mean
 -- height of its cells. A patch is rebuilt only when its cell count or its filled count changes,
--- is followed for its whole life, since a painted patch can grow until it ends, and is dropped
--- when its unit leaves the system. A patch with a filled cell that does not land on the grid is
+-- is followed for its whole life, since a painted patch can grow until it ends and a Sanctification
+-- Grenade can clear the cells of a fire before it ends, and is dropped when its unit leaves the
+-- system. A patch with a filled cell that does not land on the grid is
 -- not drawn at all, so a footprint is never guessed.
 --
 -- Installer module, installed with the feature modules into Radar's shared runtime environment
@@ -73,13 +74,17 @@ return function(env)
     local FAMILY_NAMES = { "fire", "gas", "slime", "tox_fire" }
 
     --- The liquid area templates that are drawn, by family; the allow-list.
-    -- Every entry hurts players whoever made it and was seen in an in-game capture. The fire of a
-    -- Scab Bomber's grenade, of a barrel, of a Scab Flamer's stream and of its exploding backpack;
-    -- the green fire of a Dreg Tox Flamer's stream and of its backpack; the gas of a Tox Bomber's
-    -- grenade, of Rotten Armour and of the Karnak Twins with its buildup; the slime of a Beast of
-    -- Nurgle, of The Blight Spreads, of a dying Corruptor and the slime Hab Dreyko itself pours out
-    -- in bursts, which hurts as The Blight Spreads' does. A template that only affects the
-    -- players' enemies, or that no capture has shown, is not listed.
+    -- Every entry hurts or slows players whoever made it. The fire of a Scab Bomber's grenade, of a
+    -- barrel, of a Scab Flamer's stream and of its exploding backpack; the green fire of a Dreg Tox
+    -- Flamer's stream and of its backpack; the gas of a Tox Bomber's grenade, of Rotten Armour and
+    -- of the Karnak Twins with its buildup; the slime of a Beast of Nurgle, of The Blight Spreads,
+    -- of a dying Corruptor and the slime Hab Dreyko itself pours out in bursts, which hurts as The
+    -- Blight Spreads' does. Each of these was seen in an in-game capture. Darktide 1.14.0 added
+    -- three, listed from the game's source; the fire and the gas a Plague Ogryn with the Blight Mark
+    -- Combustion or Fuming trails, and the vomit of a Poxwalker Spewer, which slows rather than
+    -- hurts. A template that only affects the players' enemies is not listed, and neither, until a
+    -- capture shows it, is a hostile one from before 1.14.0, the gas a fleeing Twin leaves and the
+    -- tank spills some levels place among them.
     local FAMILY_BY_TEMPLATE = {
         renegade_grenadier_fire_grenade = FAMILY_FIRE,
         prop_fire = FAMILY_FIRE,
@@ -89,16 +94,19 @@ return function(env)
         interrupted_renegade_flamer_backpack = FAMILY_FIRE,
         cultist_flamer_backpack = FAMILY_TOX_FIRE,
         interrupted_cultist_flamer_backpack = FAMILY_TOX_FIRE,
+        grudge_mark_combustion_fire = FAMILY_FIRE,
         cultist_grenadier_gas = FAMILY_GAS,
         rotten_armor = FAMILY_GAS,
         twin_toxic_gas = FAMILY_GAS,
         twin_gas_phase_toxic_gas = FAMILY_GAS,
         buildup_twin_toxic_gas = FAMILY_GAS,
         buildup_twin_toxic_gas_slow = FAMILY_GAS,
+        grudge_mark_fuming_gas = FAMILY_GAS,
         beast_of_nurgle_slime = FAMILY_SLIME,
         havoc_enemy_corruption_liquid = FAMILY_SLIME,
         prop_corruptor = FAMILY_SLIME,
         nurgle_slime_world = FAMILY_SLIME,
+        chaos_poxwalker_spewer_vomit = FAMILY_SLIME,
     }
 
     --- Templates drawn in the faint look on every floor.

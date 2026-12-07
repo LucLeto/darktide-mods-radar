@@ -17,11 +17,12 @@
 -- the order the patches appeared, so nothing changes place between frames where patches overlap.
 --
 -- Over the patches the layer draws the hazard zones of `Radar_hazard_zones.lua`; the Karnak
--- Twins' mines, Voltaic Storm strikes, Dust Vortices and barrel blasts. A zone is a filled disc,
--- an outline or both around its centre, each tessellated in the radar's pixels and sent through
--- the same clipper, so a zone is cut at the radar edge instead of vanishing there the way a
--- marker's radius icon does. A fill takes half its colour's opacity and an outline all of it. A
--- mine is filled up to its blast outline, since its blast hurts in full that far, and a vortex's
+-- Twins' mines, Voltaic Storm strikes, Dust Vortices, barrel blasts and Rodin Karnak's rings in
+-- Spillway. A zone is a filled disc, an outline or both around its centre, each tessellated in the
+-- radar's pixels and sent through the same clipper, so a zone is cut at the radar edge instead of
+-- vanishing there the way a marker's radius icon does. A fill takes half its colour's opacity and
+-- an outline all of it.
+-- A mine is filled up to its blast outline, since its blast hurts in full that far, and a vortex's
 -- grab zone runs on to its pull outline in a lighter band, so its zones read apart without a gap
 -- between them. A zone is drawn in full while it may reach the player, a blast, a mine's, a
 -- strike's or a barrel's, while it may hit them, and a vortex while it may pull them in, from as
@@ -36,6 +37,13 @@
 -- smallest size, so a zone zoomed out still shows around it and a strike's fill is seen growing;
 -- zoomed out past that size, the icon covers more of its zone, and all of it once the zone is
 -- narrower than the smallest size.
+-- Rodin Karnak's dance burns everywhere but its safe ring, so it is filled from its middle to the
+-- safe ring and from there out to its outermost ring, with the safe ring outlined on both sides
+-- and no icon, since the boss dances in its middle. Its middle, which burns all along, takes the
+-- zone's look, and the rest of the fill the faint look until the rings burn. Its outlines flash
+-- until then, faster as the burn nears. The game measures the rings from the middle in three
+-- directions, so each is drawn where it meets the player's height, closer to the middle above or
+-- below it, and nothing is drawn where no ring reaches that height.
 -- While a mine's or a barrel's fuse runs, its outline and its icon flash in the yellow the Pox Gas
 -- indicator blinks with. A barrel's outline takes the colour of its marker, which flashes with it
 -- through `flash_marker_visual`, and goes with that marker; it is drawn only while the barrel lies
@@ -118,21 +126,23 @@ local OVERVIEW_RANGE = 30
 local DRAW_FAILURE_COOLDOWN = 5
 local METRICS_LOG_INTERVAL = 5
 
---- The warning icon in the middle of every zone with a colour of its own; a mine's, a strike's and
--- a vortex's. A barrel's zone has none, since its marker is drawn there.
+--- The warning icon in the middle of a mine's, a strike's and a vortex's zone, the kinds that carry
+-- one. A barrel's zone has none, since its marker is drawn there, and neither has a dance's, whose
+-- boss dances in its middle.
 local ZONE_ICON = "content/ui/materials/icons/circumstances/placeholder"
+local ZONE_ICON_KINDS = { true, true, true, false, false, false }
 --- Colour setting prefix of each zone kind with a colour of its own, the marker kind whose colour
--- a barrel's outline takes and whose marker stands in for the icon, and the colours used until the
--- colour runtime is available.
+-- a barrel's outline takes, and the colours used until the colour runtime is available.
 local ZONE_COLOR_PREFIXES = { "radar_hazard_twin_mine", "radar_hazard_voltaic_storm", "radar_hazard_dust_vortex",
-    false, false }
-local ZONE_MARKER_KINDS = { false, false, false, "hazard_explosive_barrel", "hazard_fire_barrel" }
+    false, false, "radar_hazard_spillway_rings" }
+local ZONE_MARKER_KINDS = { false, false, false, "hazard_explosive_barrel", "hazard_fire_barrel", false }
 local ZONE_FALLBACK_COLORS = {
     { 220, 255, 45, 35 },
     { 200, 80, 170, 255 },
     { 200, 230, 190, 110 },
     { 255, 205, 156, 77 },
     { 255, 255, 110, 0 },
+    { 200, 230, 60, 200 },
 }
 --- The parts of a zone kind, each in a full and a faint version, by the first of their two colour
 -- slots; its fill, the band from its fill out to its outline, its outline and its outline in a flash.
@@ -141,18 +151,21 @@ local PART_BAND = 2
 local PART_RING = 4
 local PART_FLASH_RING = 6
 --- Number of engine colours a zone draw can need; a full and a faint version of each part per kind.
-local ZONE_COLOR_SLOTS = 40
+local ZONE_COLOR_SLOTS = 48
 --- Share of a zone colour's opacity its fills keep, and the share of that its bands keep; its
 -- outlines and icons keep all of it.
 local ZONE_FILL_OPACITY = 0.5
 local ZONE_BAND_OPACITY = 0.5
---- How far a zone kind's fill reaches towards its outline; its own radius, up to the outline, or
--- up to the outline through a lighter band. A mine's blast hurts in full out to its outline, and a
--- vortex grabs within its fill and pulls within its outline.
+--- How far a zone kind's fill reaches towards its outline; its own radius, up to the outline, up
+-- to the outline through a lighter band, or everywhere but between its fill radius and its outline.
+-- A mine's blast hurts in full out to its outline, a vortex grabs within its fill and pulls within
+-- its outline, and a dance burns everywhere but its safe ring.
 local FILL_OWN_RADIUS = 0
 local FILL_UP_TO_RING = 1
 local FILL_BAND_TO_RING = 2
-local ZONE_FILL_MODES = { FILL_UP_TO_RING, FILL_OWN_RADIUS, FILL_BAND_TO_RING, FILL_OWN_RADIUS, FILL_OWN_RADIUS }
+local FILL_AROUND_RING = 3
+local ZONE_FILL_MODES = { FILL_UP_TO_RING, FILL_OWN_RADIUS, FILL_BAND_TO_RING, FILL_OWN_RADIUS, FILL_OWN_RADIUS,
+    FILL_AROUND_RING }
 --- Width of a zone's outline in UI pixels.
 local ZONE_RING_WIDTH = 2
 --- Circle tessellation; the longest segment in UI pixels, and the segment counts to choose from.
@@ -204,6 +217,7 @@ local _zone_frame_colors = {
     false, false, false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false,
 }
 --- Per zone of the running draw; its look (0 not drawn, 1 the full look, 2 the faint one), its
 -- centre in radar pixels and whether its flash shows. Entries past the zone count are stale.
@@ -548,8 +562,10 @@ end
 -- number: cx outline centre x offset from the radar centre
 -- number: cy outline centre y offset from the radar centre
 -- number: radius outline radius in UI pixels
+-- ?tab: circle unit circle to tessellate with, by default the one `_circle_for` gives the outline's outer edge
 -- treturn: int number of `Gui.triangle` calls made
-local function _draw_ring(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y, cx, cy, radius)
+local function _draw_ring(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y, cx, cy, radius,
+                          circle)
     if radius < ZONE_MIN_RADIUS then
         return 0
     end
@@ -557,7 +573,88 @@ local function _draw_ring(gui, layer, color, is_circle, limit, limit_sq, ui_scal
     local half = ZONE_RING_WIDTH * 0.5
 
     return _draw_band(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y, cx, cy,
-        radius - half, radius + half)
+        radius - half, radius + half, circle)
+end
+
+--- Returns where a circle around a dance's centre meets the player's height, in UI pixels; 0 where it does not.
+-- The game measures a dance's rings from its centre in all three directions, so at a height `dz`
+-- above or below the centre a ring of radius `r` lies at the square root of `r * r - dz * dz`.
+-- number: radius radius in metres
+-- number: dz_sq the height between the player's feet and the centre, squared
+-- number: scale UI pixels per metre
+-- treturn: number radius in UI pixels
+local function _cut_radius(radius, dz_sq, scale)
+    local cut = radius * radius - dz_sq
+
+    return cut > 0 and math_sqrt(cut) * scale or 0
+end
+
+--- Draws the fill of a zone that hurts everywhere but between its fill radius and its outline; a dance's.
+-- The fill runs from the centre to the inner edge of the outline drawn at the fill radius, and from
+-- the outer edge of the outline out to the zone's outer radius, all on the circle of the outer
+-- radius, which the outlines take too, so they meet without a seam. The core within the core radius
+-- takes the zone's look and the rest of the fill takes it only while the zone burns, the faint
+-- look before; where both take the same look the inner disc is one piece. Each radius is the one
+-- `_cut_radius` gives at the player's height, so where the outline's circle does not reach that
+-- height, everything out to the outer radius is filled.
+-- tab: gui GUI to draw into
+-- int: layer GUI draw layer
+-- int: kind zone kind
+-- bool: burning whether the zone burns
+-- bool: faint whether the zone takes the faint look
+-- bool: want_faint whether this pass draws the faint parts
+-- bool: is_circle whether the radar is a circle
+-- number: limit radar radius or half side in UI pixels
+-- number: limit_sq `limit` squared
+-- number: ui_scale UI scale of the screen positions
+-- number: center_x radar centre x in unscaled UI pixels
+-- number: center_y radar centre y in unscaled UI pixels
+-- number: cx zone centre x offset from the radar centre
+-- number: cy zone centre y offset from the radar centre
+-- number: fill fill radius in UI pixels, the inner edge of the safe ring
+-- number: ring outline radius in UI pixels, the outer edge of the safe ring
+-- number: core core radius in UI pixels
+-- number: outer outer radius in UI pixels
+-- tab: circle unit circle to tessellate with
+-- treturn: int number of `Gui.triangle` calls made
+local function _draw_gap_fill(gui, layer, kind, burning, faint, want_faint, is_circle, limit, limit_sq, ui_scale,
+                              center_x, center_y, cx, cy, fill, ring, core, outer, circle)
+    local half = ZONE_RING_WIDTH * 0.5
+    local inner = fill - half
+    local outer_edge = ring > 0 and ring + half or 0
+    local rest_faint = faint or not burning
+    local drawn = 0
+
+    if core > inner or rest_faint == faint then
+        core = inner
+    end
+
+    if want_faint == faint and core > 0 then
+        local color = _zone_frame_color(kind, PART_FILL, faint)
+
+        if color then
+            drawn = drawn + _draw_disc(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y, cx,
+                cy, core, circle)
+        end
+    end
+
+    if want_faint == rest_faint then
+        local color = _zone_frame_color(kind, PART_FILL, rest_faint)
+
+        if color then
+            if inner > core then
+                drawn = drawn + _draw_band(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y,
+                    cx, cy, core, inner, circle)
+            end
+
+            if outer > outer_edge then
+                drawn = drawn + _draw_band(gui, layer, color, is_circle, limit, limit_sq, ui_scale, center_x, center_y,
+                    cx, cy, outer_edge, outer, circle)
+            end
+        end
+    end
+
+    return drawn
 end
 
 --- Draws a zone's icon on its centre, over its dark outline.
@@ -639,9 +736,11 @@ end
 -- icons, each pass in the order the zones appeared.
 -- A fill whose kind reaches its outline runs up to it, in the fill's colour or through a lighter
 -- band, the fill, the band and the outline tessellated with one circle so they meet without a
--- seam. While a zone's flash shows, its outline and its icon take the flash colour. An icon
--- takes the size the icon scale gives, but spans no more than `ZONE_ICON_SHARE` of its zone's
--- width and no less than `ZONE_ICON_MIN_SIZE`.
+-- seam. A dance is filled around its safe ring by `_draw_gap_fill` and outlined at both of the
+-- ring's edges, on one circle as well, each of its circles where `_cut_radius` says it meets the
+-- player's height. While a zone's flash shows, its outlines and its icon take
+-- the flash colour. An icon, on the kinds that carry one, takes the size the icon scale gives,
+-- but spans no more than `ZONE_ICON_SHARE` of its zone's width and no less than `ZONE_ICON_MIN_SIZE`.
 -- tab: ui_renderer active UI renderer
 -- tab: gui GUI to draw into
 -- int: layer GUI draw layer
@@ -723,8 +822,26 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
                 local kind = zone.kind
                 local faint = look == 2 or t < zone.faint_until_t
                 local cx, cy = xs[k], ys[k]
+                local mode = ZONE_FILL_MODES[kind]
+                local gap_circle, gap_fill, gap_ring = nil, 0, 0
 
-                if not ring then
+                if mode == FILL_AROUND_RING then
+                    local dz = zone.z - origin_z
+                    local dz_sq = dz * dz
+                    local outer = _cut_radius(zone.outer_radius, dz_sq, scale)
+
+                    gap_fill = _cut_radius(zone.fill_radius, dz_sq, scale)
+                    gap_ring = _cut_radius(zone.ring_radius, dz_sq, scale)
+                    gap_circle = _circle_for(outer > gap_ring + half_ring and outer or gap_ring + half_ring)
+
+                    if not ring then
+                        drawn = drawn + _draw_gap_fill(gui, layer, kind, zone.burning, faint, want_faint, is_circle,
+                            limit, limit_sq, ui_scale, center_x, center_y, cx, cy, gap_fill, gap_ring,
+                            _cut_radius(zone.core_radius, dz_sq, scale), outer, gap_circle)
+                    end
+                end
+
+                if not ring and not gap_circle then
                     local radius = zone.fill_radius * scale
 
                     if zone.grow then
@@ -743,7 +860,6 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
                     end
 
                     if faint == want_faint and radius > 0 then
-                        local mode = ZONE_FILL_MODES[kind]
                         local ring_radius = mode ~= FILL_OWN_RADIUS and zone.ring_radius * scale or 0
                         local edge = ring_radius - half_ring
                         local circle = nil
@@ -772,13 +888,19 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
                             end
                         end
                     end
-                else
+                elseif ring then
                     if faint == want_faint and zone.ring_radius > 0 then
                         local color = _zone_frame_color(kind, flashes[k] and PART_FLASH_RING or PART_RING, faint)
 
                         if color then
                             drawn = drawn + _draw_ring(gui, layer, color, is_circle, limit, limit_sq, ui_scale,
-                                center_x, center_y, cx, cy, zone.ring_radius * scale)
+                                center_x, center_y, cx, cy, gap_circle and gap_ring or zone.ring_radius * scale,
+                                gap_circle)
+
+                            if gap_circle then
+                                drawn = drawn + _draw_ring(gui, layer, color, is_circle, limit, limit_sq, ui_scale,
+                                    center_x, center_y, cx, cy, gap_fill, gap_circle)
+                            end
                         end
                     end
 
@@ -820,7 +942,7 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
             local inside = is_circle and cx * cx + cy * cy <= limit_sq
                 or not is_circle and cx <= limit and cx >= -limit and cy <= limit and cy >= -limit
 
-            if inside and not ZONE_MARKER_KINDS[kind] then
+            if inside and ZONE_ICON_KINDS[kind] then
                 local zone_radius = zone.fill_radius
                 local ring_radius = zone.ring_radius
 

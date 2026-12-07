@@ -437,10 +437,9 @@ check(parent_id("saferoute_icon_scale") == "saferoute_group", "the SafeRoute mar
 -- The Hazards group follows Environment on the Pickups tab and holds what warns of a hazard: the
 -- Pox Gas indicator with a colour per state and its place around the radar, the Pox Gas zones,
 -- one checkbox per hazard patch family in the order fire, gas, slime, the electrified floors, and
--- one per hazard zone in the order Karnak Twins' mines, Voltaic Storm, Dust Vortex. Each is on by
--- default and owns its
--- colours, and each kept the setting id it had before the group existed. A barrel's blast zone
--- belongs to its marker in Environment.
+-- one per hazard zone in the order Karnak Twins' mines, Voltaic Storm, Dust Vortex, Rodin Karnak's
+-- rings. Each is on by default and owns its colours, and each kept the setting id it had before the
+-- group existed. A barrel's blast zone belongs to its marker in Environment.
 do
     local HAZARD_SETTINGS = {
         {
@@ -459,6 +458,7 @@ do
         { "show_hazard_twin_mines", "radar_hazard_twin_mine_color" },
         { "show_hazard_voltaic_storm", "radar_hazard_voltaic_storm_color" },
         { "show_hazard_dust_vortex", "radar_hazard_dust_vortex_color" },
+        { "show_hazard_spillway_rings", "radar_hazard_spillway_rings_color" },
     }
     local hazards_group = widget_by_id.hazards_group or {}
     local hazard_widgets = hazards_group.sub_widgets or {}
@@ -555,15 +555,18 @@ do
         "the Pox Gas zones do not default to a green")
 
     -- A hazard zone's colour is explained by a tooltip of its own, since its fill takes half of the
-    -- opacity; the mines are a red, the storm a blue and the vortex a sand colour, all translucent.
+    -- opacity; the mines are a red, the storm a blue, the vortex a sand colour and Rodin Karnak's
+    -- rings a magenta, all translucent.
     local mine = (widget_by_id.radar_hazard_twin_mine_color or {}).default_value or {}
     local storm = (widget_by_id.radar_hazard_voltaic_storm_color or {}).default_value or {}
     local vortex = (widget_by_id.radar_hazard_dust_vortex_color or {}).default_value or {}
+    local rings = (widget_by_id.radar_hazard_spillway_rings_color or {}).default_value or {}
 
     for _, color_id in ipairs({
         "radar_hazard_twin_mine_color",
         "radar_hazard_voltaic_storm_color",
         "radar_hazard_dust_vortex_color",
+        "radar_hazard_spillway_rings_color",
     }) do
         local color = widget_by_id[color_id] or {}
         local color_default = color.default_value or {}
@@ -578,6 +581,8 @@ do
         "the Voltaic Storm does not default to a blue")
     check((vortex[2] or 0) > (vortex[4] or 0) and (vortex[3] or 0) > (vortex[4] or 0),
         "the Dust Vortex does not default to a sand colour")
+    check((rings[2] or 0) > (rings[3] or 0) * 2 and (rings[4] or 0) > (rings[3] or 0) * 2,
+        "Rodin Karnak's rings do not default to a magenta")
 
     -- The indicator's place: whole degrees clockwise from the top, every angle but the full turn.
     local angle = widget_by_id.pox_gas_indicator_angle or {}

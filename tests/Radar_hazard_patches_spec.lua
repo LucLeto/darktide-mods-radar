@@ -21,7 +21,7 @@ local SCAN_FAILURE_COOLDOWN = 5
 local FIRE, GAS, SLIME, TOX_FIRE, POX_GAS = 1, 2, 3, 4, 5
 local FAMILY_SETTINGS = { "show_hazard_fire_patches", "show_hazard_gas_patches", "show_hazard_slime_patches" }
 
--- The game's liquid area templates of 1.13.4 with their cell sizes; the ones Radar draws by family,
+-- The game's liquid area templates of 1.14.0 with their cell sizes; the ones Radar draws by family,
 -- then the ones it leaves alone.
 local DRAWN_TEMPLATES = {
     renegade_grenadier_fire_grenade = { FIRE, 1.1 },
@@ -32,16 +32,19 @@ local DRAWN_TEMPLATES = {
     interrupted_renegade_flamer_backpack = { FIRE, 0.85 },
     cultist_flamer_backpack = { TOX_FIRE, 0.7 },
     interrupted_cultist_flamer_backpack = { TOX_FIRE, 0.7 },
+    grudge_mark_combustion_fire = { FIRE, 0.8 },
     cultist_grenadier_gas = { GAS, 1.5 },
     rotten_armor = { GAS, 1 },
     twin_toxic_gas = { GAS, 3 },
     twin_gas_phase_toxic_gas = { GAS, 3 },
     buildup_twin_toxic_gas = { GAS, 3 },
     buildup_twin_toxic_gas_slow = { GAS, 3 },
+    grudge_mark_fuming_gas = { GAS, 1.5 },
     beast_of_nurgle_slime = { SLIME, 1 },
     havoc_enemy_corruption_liquid = { SLIME, 1 },
     prop_corruptor = { SLIME, 0.65 },
     nurgle_slime_world = { SLIME, 1 },
+    chaos_poxwalker_spewer_vomit = { SLIME, 0.75 },
 }
 local FAINT_TEMPLATES = { buildup_twin_toxic_gas = true, buildup_twin_toxic_gas_slow = true }
 local OTHER_TEMPLATES = {
@@ -600,7 +603,7 @@ test("only the templates on the allow-list are drawn, each as its family", funct
         drawn = drawn + 1
     end
 
-    assert_equal(18, drawn, "templates on the spec's list")
+    assert_equal(21, drawn, "templates on the spec's list")
     assert_equal(drawn, seen, "templates drawn")
     assert_equal(0, harness.lines_with("failed"), "a liquid area that is not drawn was read")
 end)
@@ -1044,6 +1047,66 @@ test("a painted patch is followed for its whole life", function()
     patch.delete()
     harness.scan(20.2)
     assert_nil(harness.patches(), "the patch outlived its unit")
+end)
+
+test("cells the game clears from a patch during its life leave the drawing with them", function()
+    local harness = new_harness()
+    local patch = harness.add_patch("grudge_mark_combustion_fire", { position = { x = -4, y = 9, z = 0 } })
+    local first = patch.count + 1
+
+    patch.block(-3, -2, 7, 5, true)
+
+    local last = patch.count
+
+    patch.cell(5, 0, false)
+    harness.scan(0.2)
+
+    local record = harness.patches()[1]
+
+    assert_equal(5, record.rect_count, "rectangles of the burning trail")
+
+    -- A Sanctification Grenade clears the cells within its reach, here the three rows in the middle.
+    local cleared = 0
+
+    for index = first, last do
+        local cell = patch.cells[index]
+
+        if cell.j >= -1 and cell.j <= 1 then
+            patch.remove(index)
+            cleared = cleared + 1
+        end
+    end
+
+    harness.scan(0.4)
+
+    local after = rectangles(record)
+
+    assert_equal(21, cleared, "cells cleared")
+    assert_equal(2, #after, "rectangles left after the clearing")
+
+    for index = first, last do
+        local kept = patch.cells[index]
+
+        if kept ~= nil then
+            local x = -4 + (kept.i + kept.j * 0.5) * 0.8
+            local y = 9 + kept.j * 0.8 * ROW_PER_CELL
+
+            assert_equal(1, covering(after, x, y), "a cell the grenade left")
+        end
+    end
+
+    assert_equal(0, covering(after, -4, 9), "the cleared middle")
+
+    -- Once every cell is cleared, nothing of the patch is drawn, and the game then deletes its unit.
+    for index = first, patch.count do
+        if patch.cells[index] ~= nil then
+            patch.remove(index)
+        end
+    end
+
+    harness.scan(0.6)
+    assert_equal(0, record.rect_count, "rectangles of a patch without a cell")
+    assert_nil(harness.mod:get_hazard_patches(), "a patch without a cell handed to the layer")
 end)
 
 test("a patch leaves when its unit leaves the system, and the others keep their order", function()

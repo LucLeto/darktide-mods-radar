@@ -7,6 +7,7 @@
 local MODULE_PATH = "Radar/scripts/mods/Radar/Radar_hazard_zones.lua"
 local RENDERER_PATH = "Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua"
 local HAZARD_PROP_SETTINGS_PATH = "scripts/settings/hazard_prop/hazard_prop_settings"
+local DANCE_ACTIONS_PATH = "scripts/settings/breed/breed_actions/renegade/renegade_wizard_actions"
 
 -- Zone kinds as the module hands them to the layer.
 local MINE = 1
@@ -14,6 +15,7 @@ local STRIKE = 2
 local VORTEX = 3
 local EXPLOSIVE_BARREL = 4
 local FIRE_BARREL = 5
+local DANCE = 6
 
 -- The mine template the tests use; every value differs from the game's, so a value that is read
 -- shows apart from the module's fallback.
@@ -118,12 +120,14 @@ end
 
 --- Builds a fake shared environment with the real module installed.
 -- ?tab: options `settings`, `on_disabled` (a handler installed before the module), `game_mode_name`
--- (nil while the game mode is unknown) and `prop_settings` (false for a module that cannot be read)
+-- (nil while the game mode is unknown), `prop_settings` (false for a module that cannot be read) and
+-- `dance_actions` (Rodin Karnak's action data, false for a module that cannot be read)
 local function new_harness(options)
     options = options or {}
 
     local settings = options.settings or {}
-    local calls = { system = 0, game_mode = 0, game_mode_name = 0, require = 0, has_extension = 0, position = 0 }
+    local calls = { system = 0, game_mode = 0, game_mode_name = 0, require = 0, has_extension = 0, position = 0,
+        breed = 0, field = 0 }
     local harness = {
         settings = settings,
         calls = calls,
@@ -132,6 +136,7 @@ local function new_harness(options)
         hooks = {},
         vortices = {},
         props = {},
+        bosses = {},
         events = {},
         off_radar = {},
         game_mode_name = options.game_mode_name,
@@ -139,6 +144,21 @@ local function new_harness(options)
             explosion_settings = { explosion_template = { radius = 6.5 } },
             fire_settings = { explosion_template = { radius = 5.5 } },
         } or options.prop_settings,
+        dance_actions = options.dance_actions == nil and {
+            name = "renegade_wizard",
+            dance = {
+                delay = 0.5,
+                anim_event = { "tap_floor" },
+                anim_damage_timings = { tap_floor = 4.5 },
+                anim_duration = { tap_floor = 7.5 },
+                circle_settings = {
+                    { inner_radius = 2.5, outer_radius = 7 },
+                    { inner_radius = 7, outer_radius = 12 },
+                    { inner_radius = 12, outer_radius = 18 },
+                    { inner_radius = 18, outer_radius = 24 },
+                },
+            },
+        } or options.dance_actions,
     }
     local mod = { on_disabled = options.on_disabled }
 
@@ -166,11 +186,25 @@ local function new_harness(options)
             return harness.props
         end,
     }
+    harness.boss_system = {
+        unit_to_extension_map = function()
+            return harness.bosses
+        end,
+    }
 
     local env = {
         mod = mod,
         require = function(path)
             calls.require = calls.require + 1
+
+            if path == DANCE_ACTIONS_PATH then
+                if harness.dance_actions == false then
+                    error("module not found")
+                end
+
+                return harness.dance_actions
+            end
+
             assert(path == HAZARD_PROP_SETTINGS_PATH, "another game module was asked for")
 
             if harness.prop_settings == false then
@@ -202,6 +236,8 @@ local function new_harness(options)
             return harness.vortex_system
         elseif name == "hazard_prop_system" then
             return harness.prop_system
+        elseif name == "boss_system" then
+            return harness.boss_system
         end
 
         error("another extension system was asked for: " .. tostring(name))
@@ -243,6 +279,22 @@ local function new_harness(options)
 
     env._hazard_prop_position = function(unit)
         return unit.explosion_node
+    end
+
+    env._safe_unit_data_breed_name = function(unit)
+        calls.breed = calls.breed + 1
+
+        return unit.breed
+    end
+
+    -- A field of a unit's game object as the game syncs it; a boss's `fields`, false read as nil as
+    -- Radar's own helper does.
+    env._safe_unit_game_object_field = function(unit, field_name)
+        calls.field = calls.field + 1
+
+        local fields = unit.fields
+
+        return fields and fields[field_name] or nil
     end
 
     assert(loadfile(MODULE_PATH))()(env)
@@ -325,6 +377,20 @@ local function new_harness(options)
         return unit, extension
     end
 
+    --- Adds a boss of a breed with the fields its game object syncs; Rodin Karnak by default, at
+    -- spawn, with his dance's centre and no dance yet.
+    function harness.add_boss(breed, fields)
+        local unit = {
+            breed = breed or "renegade_wizard",
+            fields = fields or { center_position = { x = 10, y = 20, z = 3 }, safe_zone = 21 },
+        }
+        local extension = {}
+
+        harness.bosses[unit] = extension
+
+        return unit, extension
+    end
+
     --- Adds a hazard prop as its extension holds it, a client's unless `host`.
     function harness.add_barrel(content, x, y, z, host)
         local unit = { explosion_node = { x = x, y = y, z = z } }
@@ -377,6 +443,20 @@ local function new_harness(options)
         end
 
         env._sync_hazard_barrel_outlines(radar_targets, count)
+    end
+
+    --- Runs a scan every quarter second up to `t` and the last one at `t`, as the radar does at its
+    -- slowest rate; the scans before `t` are not droppable ticks, and the one at `t` is unless
+    -- `droppable` is false.
+    function harness.scan_to(t, droppable)
+        local step_t = harness.clock.t + 0.25
+
+        while step_t < t - 1e-9 do
+            harness.scan(step_t, false)
+            step_t = step_t + 0.25
+        end
+
+        harness.scan(t, droppable)
     end
 
     --- The zones the layer is handed, as a list, or nil.
@@ -887,6 +967,434 @@ test("a vortex without a usable height pulls in as far up and down as the game's
 end)
 
 -- ------------------------------------------------------------------------------------------
+-- Rodin Karnak's dance
+-- ------------------------------------------------------------------------------------------
+
+test("Rodin Karnak is found among the bosses once by his breed, and his dance listed hidden at its centre", function()
+    local harness = new_harness()
+
+    harness.add_boss("chaos_beast_of_nurgle", {})
+    harness.add_boss()
+    harness.scan(1)
+    harness.scan(1.2)
+
+    local listed = harness.listed()
+    local dance = zone_of(listed, DANCE)
+
+    assert_equal(1, #listed, "zones listed")
+    assert_true(dance ~= nil, "the dance is listed")
+    assert_equal(false, dance.visible, "a dance before its first wave")
+    assert_nil(harness.zones(), "zones handed to the layer before the first wave")
+    assert_equal(10, dance.x, "x")
+    assert_equal(20, dance.y, "y")
+    assert_equal(3, dance.z, "z")
+    assert_equal(2.5, dance.core_radius, "the middle that burns all along, the first ring's inner edge")
+    assert_equal(24, dance.outer_radius, "the outermost ring")
+    assert_equal(24, dance.reach_radius, "how far the dance reaches")
+    assert_equal(24, dance.reach_above, "how far above the player's feet the dance reaches them")
+    assert_equal(24, dance.reach_below, "how far below the player's feet the dance reaches them")
+    assert_equal(2, harness.calls.breed, "breeds read; once for each boss")
+
+    -- A boss whose breed cannot be read yet is asked again.
+    local later = harness.add_boss(nil, {})
+
+    later.breed = nil
+    harness.scan(1.4)
+    later.breed = "renegade_wizard"
+    later.fields = { center_position = { x = -5, y = 0, z = 0 }, safe_zone = 21 }
+    harness.scan(1.6)
+    assert_equal(2, #harness.listed(), "a second Rodin Karnak once his breed is known")
+end)
+
+test("a dance wave starts when the safe ring changes and burns from the game's timing while its flag is on", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+
+    -- The game starts a wave; the action data says the rings burn 5 s later and the wave lasts 8 s.
+    -- The scans between the droppable ticks read the dance too.
+    harness.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    boss.fields.dance_is_stopping = false
+    harness.scan(10, false)
+
+    local dance = zone_of(harness.zones(), DANCE)
+
+    assert_true(dance ~= nil and dance.visible, "the dance in its first wave")
+    assert_equal(7, dance.fill_radius, "the safe ring's inner edge")
+    assert_equal(12, dance.ring_radius, "the safe ring's outer edge")
+    assert_equal(15, dance.flash_end_t, "the outlines flash until the burn")
+    assert_equal(5, dance.duration, "over the wave's warning")
+    assert_equal(false, dance.burning, "the rings before the burn")
+
+    -- A burn flag left on from an earlier dance is not trusted until shortly before the burn.
+    boss.fields.should_play_damage_vfx = true
+    harness.scan_to(14.4, false)
+    assert_equal(false, dance.burning, "a burn flag well before the burn")
+    assert_equal(15, dance.flash_end_t, "the flash before the burn")
+    harness.scan(14.6, false)
+    assert_equal(true, dance.burning, "the rings once they burn")
+    assert_equal(false, dance.flash_end_t, "the flash once the rings burn")
+
+    -- The burn ends, and the warning is over until the next wave starts.
+    boss.fields.should_play_damage_vfx = false
+    harness.scan_to(18)
+    assert_equal(false, dance.burning, "the rings after the burn")
+    assert_equal(false, dance.flash_end_t, "the flash after the burn")
+    assert_true(dance.visible, "the dance between two waves")
+
+    boss.fields.safe_zone = 4
+    harness.scan(18.1, false)
+    assert_equal(18, dance.fill_radius, "the next safe ring's inner edge")
+    assert_equal(24, dance.ring_radius, "the next safe ring's outer edge")
+    assert_equal(23.1, dance.flash_end_t, "the next wave's warning")
+    assert_equal(1, #harness.zones(), "one dance through its waves")
+end)
+
+test("a dance already running at its first sight is drawn from its next wave, and no ring starts none", function()
+    local harness = new_harness()
+    local boss = harness.add_boss(nil, { center_position = { x = 0, y = 0, z = 0 }, safe_zone = 3,
+        dance_is_stopping = false, should_play_damage_vfx = true })
+
+    harness.scan(1)
+    harness.scan_to(5)
+    assert_nil(harness.zones(), "a dance at its first sight, as a joining player sees it")
+
+    boss.fields.safe_zone = 9
+    harness.scan_to(6)
+    assert_nil(harness.zones(), "a safe ring the dance does not have")
+
+    boss.fields.safe_zone = 1
+    harness.scan_to(7)
+
+    local dance = zone_of(harness.zones(), DANCE)
+
+    assert_true(dance ~= nil and dance.visible, "the dance from its next wave")
+    assert_equal(2.5, dance.fill_radius, "the first ring's inner edge")
+    assert_equal(7, dance.ring_radius, "the first ring's outer edge")
+
+    -- A dance whose centre cannot be read is not drawn until it can be.
+    local blind = harness.add_boss(nil, { safe_zone = 21 })
+
+    harness.scan_to(8)
+    blind.fields.safe_zone = 2
+    harness.scan_to(9)
+    assert_equal(1, visible_count(harness.zones()), "a dance without its centre")
+    blind.fields.center_position = { x = 1, y = 2, z = 3 }
+    harness.scan_to(9.5)
+    assert_equal(2, visible_count(harness.zones()), "a dance once its centre is read")
+end)
+
+test("a dance Radar did not read for a while is drawn from its next wave again", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    harness.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    harness.scan_to(11)
+    assert_equal(1, #harness.zones(), "the dance in its wave")
+
+    -- No scan runs while the player is dead or the radar is off; two waves pass meanwhile, and the
+    -- first scan back sees a third, already well under way.
+    boss.fields.safe_zone = 3
+    boss.fields.safe_zone = 1
+    boss.fields.should_play_damage_vfx = true
+    harness.scan(29)
+    assert_nil(harness.zones(), "a wave first seen after the gap")
+
+    local dance = zone_of(harness.listed(), DANCE)
+
+    assert_equal(false, dance.wave_t, "the wave before the gap")
+    harness.scan_to(33.75, false)
+    assert_nil(harness.zones(), "the rest of that wave")
+
+    -- The next change starts a wave again, timed from the change.
+    boss.fields.should_play_damage_vfx = false
+    boss.fields.safe_zone = 2
+    harness.scan(34, false)
+    assert_equal(1, #harness.zones(), "the next wave")
+    assert_equal(39, dance.flash_end_t, "the next wave's warning, from the change")
+
+    -- A pause of a second, as a long frame can make, keeps the dance.
+    harness.scan(35)
+    assert_equal(1, #harness.zones(), "the dance after a scan a second later")
+end)
+
+test("a pause without a change of the safe ring keeps the running wave and its burn", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    harness.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    harness.scan_to(11)
+
+    local dance = zone_of(harness.zones(), DANCE)
+
+    -- The radar is switched off and on again; the game kept the same wave meanwhile.
+    harness.scan(13.1)
+    assert_true(dance.visible, "the wave after the pause")
+    assert_equal(15, dance.flash_end_t, "its warning, still timed from its start")
+    boss.fields.should_play_damage_vfx = true
+    harness.scan_to(15)
+    assert_true(dance.visible and dance.burning, "its burn")
+end)
+
+test("a pause across a change of the safe ring during a burn leaves out the wave it hid", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    harness.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    harness.scan_to(14.75)
+    boss.fields.should_play_damage_vfx = true
+    harness.scan_to(17.5)
+
+    local dance = zone_of(harness.zones(), DANCE)
+
+    assert_true(dance ~= nil and dance.burning, "the dance burning before the pause")
+
+    -- The player dies in the burn; the next wave starts at 18 while Radar does not scan.
+    boss.fields.should_play_damage_vfx = false
+    boss.fields.safe_zone = 3
+    harness.scan(19)
+    assert_nil(harness.zones(), "a wave first seen after a pause of 1.5 s")
+    assert_equal(false, dance.wave_t, "the wave before the pause")
+    harness.scan_to(25.75)
+    assert_nil(harness.zones(), "the rest of that wave")
+    boss.fields.safe_zone = 1
+    harness.scan(26)
+    assert_equal(31, dance.flash_end_t, "the next wave's warning")
+end)
+
+test("a dance ends when the game says so, or when no wave follows its last one", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    harness.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    harness.scan_to(10)
+    assert_equal(1, #harness.zones(), "the dance in its wave")
+
+    boss.fields.dance_is_stopping = true
+    harness.scan_to(12)
+    assert_nil(harness.zones(), "the dance once it stops")
+
+    -- The next dance may change its ring before the stop is lifted; its wave counts from then.
+    harness.scan_to(39.75)
+    boss.fields.safe_zone = 3
+    harness.scan(40)
+    assert_nil(harness.zones(), "a wave while the stop is still set")
+    boss.fields.dance_is_stopping = false
+    harness.scan(40.2)
+
+    local dance = zone_of(harness.zones(), DANCE)
+
+    assert_true(dance ~= nil, "the next dance once the stop is lifted")
+    assert_equal(45, dance.flash_end_t, "its wave counts from the ring's change")
+
+    -- Without a new wave the dance leaves 2 s after its wave's end.
+    harness.scan_to(49.9)
+    assert_equal(1, #harness.zones(), "the dance just before its last wave runs out")
+    harness.scan(50.1)
+    assert_nil(harness.zones(), "the dance after its last wave ran out")
+    assert_equal(1, #harness.listed(), "Rodin Karnak still followed")
+end)
+
+test("a dance's rings and times come from the boss's action data, the game's own when it cannot be read", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    boss.fields.safe_zone = 3
+    harness.scan(2)
+
+    local requires = harness.calls.require
+
+    boss.fields.safe_zone = 4
+    harness.scan(3)
+    assert_equal(requires, harness.calls.require, "the action data read again in the mission")
+
+    local broken = {
+        false,
+        {},
+        { dance = {
+            circle_settings = { { inner_radius = 3, outer_radius = 8 }, { inner_radius = 9, outer_radius = 13 } },
+            delay = -1, anim_event = { "tap_floor" }, anim_damage_timings = { tap_floor = 4 },
+            anim_duration = { tap_floor = 7 } } },
+        { dance = { circle_settings = { { inner_radius = 0 / 0, outer_radius = 8 } }, delay = 0.5,
+            anim_event = { "tap_floor" }, anim_damage_timings = { tap_floor = 8 },
+            anim_duration = { tap_floor = 7 } } },
+        { dance = { circle_settings = { { inner_radius = 4, outer_radius = 2 } } } },
+    }
+
+    for index, actions in ipairs(broken) do
+        local fallback = new_harness({ dance_actions = actions })
+        local other = fallback.add_boss()
+
+        fallback.scan(1)
+        other.fields.safe_zone = 4
+        fallback.scan(2)
+
+        local dance = zone_of(fallback.zones(), DANCE)
+
+        assert_true(dance ~= nil, "the dance with broken action data " .. index)
+        assert_equal(19, dance.fill_radius, "the game's fourth ring's inner edge " .. index)
+        assert_equal(24.5, dance.ring_radius, "the game's fourth ring's outer edge " .. index)
+        assert_equal(3, dance.core_radius, "the game's middle " .. index)
+        assert_equal(24.5, dance.outer_radius, "the game's outermost ring " .. index)
+        assert_near(2 + 4.8333, dance.flash_end_t, 1e-9, "the game's burn timing " .. index)
+    end
+
+    -- A new mission reads the action data anew.
+    harness.dance_actions.dance.circle_settings[4].outer_radius = 30
+    harness.env._reset_hazard_zone_state()
+    harness.bosses[boss] = nil
+    boss = harness.add_boss()
+    harness.scan(10)
+    boss.fields.safe_zone = 4
+    harness.scan(11)
+    assert_equal(30, zone_of(harness.zones(), DANCE).ring_radius, "the outermost ring of the new mission")
+end)
+
+test("the rings option off drops the dance unread, and a boss that leaves takes his dance along", function()
+    local harness = new_harness({ settings = { show_hazard_spillway_rings = false } })
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    boss.fields.safe_zone = 2
+    harness.scan(2)
+    assert_equal(0, #harness.listed(), "a dance while its option is off")
+    assert_equal(0, harness.calls.breed + harness.calls.field, "reads while the option is off")
+
+    harness.settings.show_hazard_spillway_rings = nil
+    harness.scan(3)
+    assert_equal(1, #harness.listed(), "the dance once the option is on")
+    assert_nil(harness.zones(), "a wave the option was off for")
+    boss.fields.safe_zone = 3
+    harness.scan(4)
+    assert_equal(1, #harness.zones(), "the next wave")
+
+    harness.settings.show_hazard_spillway_rings = false
+    harness.scan(5)
+    assert_equal(0, #harness.listed(), "the dance once the option is off again")
+
+    harness.settings.show_hazard_spillway_rings = true
+    harness.scan(6)
+    assert_equal(1, #harness.listed(), "the dance once the option is on again")
+    boss.fields.safe_zone = 4
+    harness.scan(6.5)
+    assert_equal(1, #(harness.zones() or {}), "the next wave after the option came back")
+
+    harness.bosses[boss] = nil
+    harness.scan(7)
+    assert_equal(0, #harness.listed(), "the dance of a boss that left")
+
+    -- A unit that gets another boss extension is followed anew.
+    local unit = harness.add_boss()
+
+    harness.scan(8)
+
+    local first = zone_of(harness.listed(), DANCE)
+
+    harness.bosses[unit] = {}
+    harness.scan(9)
+
+    local second = zone_of(harness.listed(), DANCE)
+
+    assert_true(first ~= nil and second ~= nil and first ~= second, "a new dance for the new extension")
+    assert_equal(1, #harness.listed(), "zones after the extension changed")
+end)
+
+test("a failing scan and the mission reset drop the dance, which then returns from its next wave", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    boss.fields.safe_zone = 2
+    harness.scan(1.25)
+    assert_equal(1, #harness.zones(), "the dance in its wave")
+
+    harness.fail_system = true
+    harness.scan(1.5)
+    assert_nil(harness.zones(), "the dance after a failing scan")
+    harness.fail_system = false
+    harness.scan_to(6.75)
+    assert_equal(1, #harness.listed(), "the dance followed again after the rest")
+    assert_nil(harness.zones(), "the wave the failure cut")
+    boss.fields.safe_zone = 3
+    harness.scan(7)
+    assert_equal(1, #harness.zones(), "the dance from its next wave")
+
+    harness.env._reset_hazard_zone_state()
+    assert_nil(harness.zones(), "the dance after the mission reset")
+    harness.scan(7.25)
+    assert_nil(harness.zones(), "the dance at its first sight in the new mission")
+    boss.fields.safe_zone = 1
+    harness.scan(7.5)
+    assert_equal(1, #harness.zones(), "the dance from its next wave in the new mission")
+end)
+
+test("a dance's scans create nothing once it is followed", function()
+    local harness = new_harness()
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    boss.fields.safe_zone = 2
+    harness.scan(1.25)
+
+    local t = 1.25
+    local ring = 2
+    local created = created_kilobytes(400, function()
+        t = t + 0.25
+        ring = ring == 2 and 3 or 2
+        boss.fields.safe_zone = ring
+        boss.fields.should_play_damage_vfx = not boss.fields.should_play_damage_vfx
+        harness.scan(t, false)
+    end)
+
+    assert_equal(1, #harness.zones(), "the dance through its waves")
+    assert_equal(0, created, "kilobytes 400 dance scans created")
+end)
+
+test("debug logs write a dance's waves, its burns and its end", function()
+    local harness = new_harness({ settings = { debug_mode = true } })
+    local boss = harness.add_boss()
+
+    harness.scan(1)
+    harness.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    harness.scan(10)
+    harness.scan_to(14.75)
+    boss.fields.should_play_damage_vfx = true
+    harness.scan(15)
+    harness.scan(15.5)
+    boss.fields.dance_is_stopping = true
+    harness.scan(16)
+    boss.fields.dance_is_stopping = false
+    boss.fields.safe_zone = 3
+    harness.scan(16.25)
+    boss.fields.safe_zone = 1
+    harness.scan(30)
+    boss.fields.safe_zone = 4
+    harness.scan(30.25)
+    harness.scan_to(40.5)
+
+    assert_equal(1, harness.lines_with("[Radar] hazard zone | id=1 kind=dance x=10.0 y=20.0 z=3.0"), "the listing")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone dance wave | id=1 safe=2 inner=7.0 outer=12.0 t=10.00"),
+        "the wave")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone dance burn | id=1 after=5.00 t=15.00"), "the burn, once")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone dance end | id=1 reason=stopping t=16.00"), "the stop")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone dance end | id=1 reason=gap t=30.00"), "the gap")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone dance end | id=1 reason=no_wave t=40.50"), "no next wave")
+    assert_equal(3, harness.lines_with("[Radar] hazard zone dance end"), "ends written")
+end)
+
+-- ------------------------------------------------------------------------------------------
 -- Barrels
 -- ------------------------------------------------------------------------------------------
 
@@ -1310,6 +1818,7 @@ local COLORS = {
     radar_hazard_twin_mine = { 220, 255, 45, 35 },
     radar_hazard_voltaic_storm = { 200, 80, 170, 255 },
     radar_hazard_dust_vortex = { 200, 230, 190, 110 },
+    radar_hazard_spillway_rings = { 200, 230, 60, 200 },
 }
 local MARKER_COLORS = {
     hazard_explosive_barrel = { 255, 205, 156, 77 },
@@ -1328,7 +1837,8 @@ local OUTLINE_ALPHA = 120
 
 --- A zone as the module hands it to the layer; a blast reaches its radius and 1 m more above and
 -- below a player's feet, as the module gives it, a mine's from half a metre above where it lies,
--- and a vortex pulls in from half its 13 m height below it to its height above it, unless set.
+-- a vortex pulls in from half its 13 m height below it to its height above it, and a dance reaches
+-- as far up and down as its outermost ring, unless set.
 local function fake_zone(kind, fields)
     local zone = {
         kind = kind,
@@ -1338,6 +1848,8 @@ local function fake_zone(kind, fields)
         fill_radius = 0,
         ring_radius = 0,
         faint_ring_radius = 0,
+        outer_radius = 0,
+        core_radius = 0,
         reach_radius = 0,
         show_t = -math.huge,
         end_t = math.huge,
@@ -1345,6 +1857,7 @@ local function fake_zone(kind, fields)
         grow = false,
         duration = 0,
         flash_end_t = false,
+        burning = false,
         visible = true,
     }
 
@@ -1352,10 +1865,12 @@ local function fake_zone(kind, fields)
         zone[key] = value
     end
 
-    zone.reach_radius = math.max(zone.fill_radius, zone.ring_radius, zone.faint_ring_radius)
+    zone.reach_radius = math.max(zone.fill_radius, zone.ring_radius, zone.faint_ring_radius, zone.outer_radius)
 
     if zone.reach_above == nil then
-        if kind == VORTEX then
+        if kind == DANCE then
+            zone.reach_above, zone.reach_below = zone.outer_radius, zone.outer_radius
+        elseif kind == VORTEX then
             zone.reach_above, zone.reach_below = 6.5, 13
         else
             local radius = kind == STRIKE and zone.fill_radius or zone.ring_radius
@@ -1795,6 +2310,177 @@ test("a vortex's grab zone runs on to its pull outline in a lighter band, with n
     harness.zones = { fake_zone(MINE, { x = 3, y = -2, fill_radius = 2, ring_radius = 3 }) }
     assert_equal(0, #triangles_of(harness.draw(5, player, range), band_look(COLORS.radar_hazard_twin_mine, false)),
         "a mine's band")
+end)
+
+test("a dance is filled everywhere but its safe ring, its middle in full and the rest faint until it burns", function()
+    local harness = new_renderer()
+    local player = { x = 0, y = 0, z = 0 }
+    local range = 25
+    local scale = PROJECTION_RADIUS / range
+    local color = COLORS.radar_hazard_spillway_rings
+    local inner, outer_edge, core, outer = 8 * scale - 1, 13.5 * scale + 1, 3 * scale, 24.5 * scale
+
+    harness.zones = { fake_zone(DANCE, { fill_radius = 8, ring_radius = 13.5, core_radius = 3, outer_radius = 24.5,
+        flash_end_t = 100, duration = 4.8 }) }
+
+    -- Before the burn the middle is filled in full, and the rest around the safe ring faint, on the
+    -- 48 corners of the outermost ring; the safe ring between its two outlines stays empty.
+    local emitted = harness.draw(1, player, range)
+    local full = triangles_of(emitted, look(color, true, false))
+    local faint = triangles_of(emitted, look(color, true, true))
+    local outlines = #triangles_of(emitted, look(color, false, false))
+        + #triangles_of(emitted, on_rgb(color, FLASH_RGB))
+
+    assert_near(polygon_area(core, 48), area_of(full), 1e-6, "the middle in full")
+    assert_near(polygon_area(inner, 48) - polygon_area(core, 48) + polygon_area(outer, 48)
+        - polygon_area(outer_edge, 48), area_of(faint), 1e-6, "the rest faint")
+    assert_equal(192, outlines, "both edges of the safe ring outlined")
+    assert_equal(0, #harness.textures, "an icon on the dance")
+
+    local inner_fill = corners_at(faint, 0, 0, inner)
+    local outer_fill = corners_at(faint, 0, 0, outer_edge)
+    local ring_triangles = triangles_of(emitted, look(color, false, false))
+
+    for _, triangle in ipairs(triangles_of(emitted, on_rgb(color, FLASH_RGB))) do
+        ring_triangles[#ring_triangles + 1] = triangle
+    end
+
+    assert_true(same_keys(inner_fill, corners_at(ring_triangles, 0, 0, inner)),
+        "the fill does not end on the inner outline's corners")
+    assert_true(same_keys(outer_fill, corners_at(ring_triangles, 0, 0, outer_edge)),
+        "the fill does not start again on the outer outline's corners")
+
+    -- Both outlines flash together over the wave's warning, faster as the burn nears.
+    local flashes, steady = 0, 0
+
+    for step = 0, 47 do
+        harness.zones[1].flash_end_t = 1 + 4.8
+        emitted = harness.draw(1 + step * 0.1, player, range)
+
+        local flash_count = #triangles_of(emitted, on_rgb(color, FLASH_RGB))
+        local steady_count = #triangles_of(emitted, look(color, false, false))
+
+        assert_true(flash_count == 0 and steady_count == 192 or flash_count == 192 and steady_count == 0,
+            "the two outlines flash apart")
+        flashes = flashes + (flash_count > 0 and 1 or 0)
+        steady = steady + (steady_count > 0 and 1 or 0)
+    end
+
+    assert_true(flashes > 0 and steady > 0, "the outlines do not flash")
+
+    -- While the rings burn, everything but the safe ring is filled in full.
+    harness.zones[1].burning = true
+    harness.zones[1].flash_end_t = false
+    emitted = harness.draw(10, player, range)
+    assert_near(polygon_area(inner, 48) + polygon_area(outer, 48) - polygon_area(outer_edge, 48),
+        area_of(triangles_of(emitted, look(color, true, false))), 1e-6, "the burning rings in full")
+    assert_equal(0, #triangles_of(emitted, look(color, true, true)), "faint fills while the rings burn")
+    assert_equal(192, #triangles_of(emitted, look(color, false, false)), "steady outlines while the rings burn")
+
+    -- The colour follows its setting.
+    harness.colors.radar_hazard_spillway_rings = { 200, 10, 20, 30 }
+    emitted = harness.draw(11, player, range)
+    assert_true(#triangles_of(emitted, look({ 200, 10, 20, 30 }, true, false)) > 0, "the ring colour setting")
+end)
+
+test("a dance is drawn where its rings meet the player's height, and not where none does", function()
+    local harness = new_renderer()
+    local range = 25
+    local scale = PROJECTION_RADIUS / range
+    local color = COLORS.radar_hazard_spillway_rings
+
+    harness.zones = { fake_zone(DANCE, { fill_radius = 8, ring_radius = 13.5, core_radius = 3, outer_radius = 24.5,
+        burning = true }) }
+
+    -- 4 m below the middle, every ring lies closer to it, and the middle no longer reaches the player.
+    local function cut(radius, dz)
+        return math.sqrt(radius * radius - dz * dz) * scale
+    end
+
+    local emitted = harness.draw(1, { x = 0, y = 0, z = -4 }, range)
+    local fill = triangles_of(emitted, look(color, true, false))
+    local ring = triangles_of(emitted, look(color, false, false))
+    local inner, outer_edge, outer = cut(8, 4) - 1, cut(13.5, 4) + 1, cut(24.5, 4)
+
+    assert_near(polygon_area(inner, 48) + polygon_area(outer, 48) - polygon_area(outer_edge, 48), area_of(fill), 1e-6,
+        "the burning rings where they meet the player's height")
+    assert_equal(48, select(2, corners_at(ring, 0, 0, inner)), "the inner outline where the ring meets that height")
+    assert_equal(48, select(2, corners_at(ring, 0, 0, outer_edge)),
+        "the outer outline where the ring meets that height")
+
+    -- 10 m above it, the safe ring's inner edge no longer reaches the player, so everything within
+    -- its outer edge is safe.
+    emitted = harness.draw(2, { x = 0, y = 0, z = 10 }, range)
+    fill = triangles_of(emitted, look(color, true, false))
+
+    local near = distance_range(fill, 0, 0)
+
+    assert_near(cut(13.5, 10) + 1, near, 1e-6, "the burn from the safe ring's outer edge out")
+    assert_equal(96, #triangles_of(emitted, look(color, false, false)), "the one outline left")
+
+    -- 15 m below it, the safe ring does not reach the player at all, so everything out to the
+    -- outermost ring burns, without an outline.
+    emitted = harness.draw(2.5, { x = 0, y = 0, z = -15 }, range)
+
+    local burn_near, burn_far = distance_range(triangles_of(emitted, look(color, true, false)), 0, 0)
+
+    assert_near(0, burn_near, 1e-6, "the burn from the middle")
+    assert_near(cut(24.5, 15), burn_far, 1e-6, "out to the outermost ring")
+    assert_equal(0, #triangles_of(emitted, look(color, false, false)), "outlines of a safe ring out of reach")
+
+    -- Before the burn the middle burns all along; 2 m below it, the middle's own reach is cut too,
+    -- and 4 m below it, the middle no longer reaches the player and is faint like the rest.
+    harness.zones[1].burning = false
+    emitted = harness.draw(2.75, { x = 0, y = 0, z = -2 }, range)
+    assert_near(polygon_area(cut(3, 2), 48), area_of(triangles_of(emitted, look(color, true, false))), 1e-6,
+        "the middle where it meets the player's height")
+    emitted = harness.draw(2.8, { x = 0, y = 0, z = -4 }, range)
+    assert_equal(0, #triangles_of(emitted, look(color, true, false)), "a middle out of the player's reach in full")
+    harness.zones[1].burning = true
+
+    -- Out of its reach in height no ring is safe and nothing is drawn.
+    harness.overview = true
+    assert_equal(0, #harness.draw(3, { x = 0, y = 0, z = -26 }, range), "a dance out of its reach")
+end)
+
+test("a dance's middle and its outermost ring end where its safe ring begins", function()
+    local harness = new_renderer()
+    local player = { x = 0, y = 0, z = 0 }
+    local range = 25
+    local scale = PROJECTION_RADIUS / range
+    local color = COLORS.radar_hazard_spillway_rings
+
+    -- With the first ring safe, the middle ends at the ring's inner outline, all of it in full.
+    harness.zones = { fake_zone(DANCE, { fill_radius = 3, ring_radius = 8, core_radius = 3, outer_radius = 24.5 }) }
+
+    local emitted = harness.draw(1, player, range)
+    local _, full_far = distance_range(triangles_of(emitted, look(color, true, false)), 0, 0)
+    local faint_near = distance_range(triangles_of(emitted, look(color, true, true)), 0, 0)
+
+    assert_near(3 * scale - 1, full_far, 1e-6, "the middle up to the first ring's inner outline")
+    assert_near(8 * scale + 1, faint_near, 1e-6, "the faint rest from the first ring's outer outline")
+
+    -- With the outermost ring safe, nothing is filled beyond it.
+    harness.zones = { fake_zone(DANCE, { fill_radius = 19, ring_radius = 24.5, core_radius = 3, outer_radius = 24.5 }) }
+    emitted = harness.draw(2, player, range)
+
+    local _, faint_far = distance_range(triangles_of(emitted, look(color, true, true)), 0, 0)
+
+    assert_near(19 * scale - 1, faint_far, 1e-6, "the faint rest up to the last ring's inner outline")
+
+    -- Zoomed out, the fill and both outlines take the outermost ring's circle, whose segments stay short.
+    range = 100
+    scale = PROJECTION_RADIUS / range
+    harness.zones = { fake_zone(DANCE, { fill_radius = 3, ring_radius = 8, core_radius = 3, outer_radius = 24.5 }) }
+    emitted = harness.draw(3, player, range)
+
+    local faint = triangles_of(emitted, look(color, true, true))
+    local ring = triangles_of(emitted, look(color, false, false))
+
+    assert_near(polygon_area(24.5 * scale, 24) - polygon_area(8 * scale + 1, 24), area_of(faint), 1e-6,
+        "the faint rest on the outermost ring's 24 corners")
+    assert_true(same_keys(corners_at(faint, 0, 0, 8 * scale + 1), corners_at(ring, 0, 0, 8 * scale + 1)),
+        "the fill does not start on the outer outline's corners")
 end)
 
 test("a zone across the radar edge is cut there, never hidden", function()
@@ -2381,6 +3067,8 @@ test("a zone draw creates nothing of its own", function()
         fake_zone(STRIKE, { x = -3, y = 2, fill_radius = 5, grow = true, duration = 2.5, end_t = 1000 }),
         fake_zone(VORTEX, { x = 6, y = -6, fill_radius = 3, ring_radius = 8, faint_ring_radius = 14 }),
         fake_zone(EXPLOSIVE_BARREL, { x = 20, y = 0, ring_radius = 6 }),
+        fake_zone(DANCE, { x = 2, y = 3, fill_radius = 8, ring_radius = 13.5, core_radius = 3, outer_radius = 24.5,
+            flash_end_t = 100, duration = 4.8 }),
     }
 
     local t = 1
@@ -2557,6 +3245,42 @@ test("the module's zones reach the radar where the game keeps its hazards", func
     assert_equal(0, #triangles_of(emitted, look(COLORS.radar_hazard_voltaic_storm, true, true)),
         "the strike after it landed")
     assert_equal(1, #renderer.textures, "icons after the mine blew and the strike landed")
+end)
+
+test("Rodin Karnak's dance reaches the radar from the fields the game syncs", function()
+    local module = new_harness()
+    local renderer = new_renderer({
+        zones_from = function()
+            return module.mod:get_hazard_zones()
+        end,
+        time_from = function()
+            return module.mod:get_hazard_time()
+        end,
+    })
+    local player = { x = 10, y = 20, z = 3 }
+    local color = COLORS.radar_hazard_spillway_rings
+    local boss = module.add_boss()
+
+    module.scan(1)
+    assert_equal(0, #renderer.draw(1, player, 25), "the dance before its first wave")
+
+    module.scan_to(9.75)
+    boss.fields.safe_zone = 2
+    module.scan(10)
+
+    local emitted = renderer.draw(10, player, 25)
+
+    assert_true(#triangles_of(emitted, look(color, true, false)) > 0, "the middle in full")
+    assert_true(#triangles_of(emitted, look(color, true, true)) > 0, "the rest faint before the burn")
+
+    boss.fields.should_play_damage_vfx = true
+    module.scan_to(15)
+    emitted = renderer.draw(15, player, 25)
+    assert_equal(0, #triangles_of(emitted, look(color, true, true)), "faint fills while the rings burn")
+
+    boss.fields.dance_is_stopping = true
+    module.scan(16)
+    assert_equal(0, #renderer.draw(16, player, 25), "the dance after it stopped")
 end)
 
 local failures = {}

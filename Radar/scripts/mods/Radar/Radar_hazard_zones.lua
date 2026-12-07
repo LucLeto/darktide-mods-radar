@@ -1,4 +1,4 @@
---- Hazard zones on the radar; the Karnak Twins' mines, Voltaic Storm strikes, Dust Vortices and barrel blasts.
+--- Hazard zones on the radar; Twins' mines, Voltaic Storm strikes, Dust Vortices, barrel blasts, Rodin Karnak's rings.
 -- Each of these hazards hurts, throws or slows a player within a circle around a point. This
 -- module finds them and keeps one zone per hazard, with its centre, its radii and its timings;
 -- `ui/Radar_hazard_patch_renderer.lua` draws every zone as filled discs and outlines on the radar
@@ -30,6 +30,13 @@
 -- barrel's marker out, the radar range, the marker filters or the marker limit, leaves its
 -- outline out too.
 --
+-- Rodin Karnak, Prophet of Decay, the boss of Spillway, dances on four rings around the middle of
+-- his arena. In each wave of his dance one ring is safe, and a few seconds later the floor burns
+-- everywhere else; the middle burns for the whole dance. The host runs the dance and syncs which
+-- ring is safe, where the middle is, whether the rings burn and whether the dance ends as fields
+-- of the boss's game object, which this module reads like the game's own ring effect does. The
+-- radii and the times are in his action data.
+--
 -- A blast and a vortex's pull reach only so far up and down. The game finds the players a blast can
 -- hit by their feet, within its radius and 1 m more, before it checks their hips, and a mine blasts
 -- half a metre above where it lies. A vortex pulls in and grabs a player whose feet lie from half
@@ -45,9 +52,9 @@
 -- `_hazard_barrel_fuse_end_t` and `_sync_hazard_barrel_outlines`, the `mod` method
 -- `get_hazard_zones` for the patch renderer, the hook on `ProjectileFxExtension.start_fx`, and
 -- chains `mod.on_disabled`. Relies on `_safe_extension_system`, `_safe_unit_alive`,
--- `_safe_unit_position`, `_safe_gameplay_time`, `_safe_game_mode`, `_safe_game_mode_name` and
--- `_vector3_components` from `Radar_runtime_helpers.lua` and on `_hazard_prop_position` from
--- `Radar_pickups.lua`.
+-- `_safe_unit_position`, `_safe_gameplay_time`, `_safe_game_mode`, `_safe_game_mode_name`,
+-- `_safe_unit_data_breed_name`, `_safe_unit_game_object_field` and `_vector3_components` from
+-- `Radar_runtime_helpers.lua` and on `_hazard_prop_position` from `Radar_pickups.lua`.
 -- module: Radar_hazard_zones
 -- author: LucLeto
 return function(env)
@@ -82,7 +89,8 @@ return function(env)
     local KIND_VORTEX = 3
     local KIND_EXPLOSIVE_BARREL = 4
     local KIND_FIRE_BARREL = 5
-    local KIND_NAMES = { "mine", "strike", "vortex", "explosive_barrel", "fire_barrel" }
+    local KIND_DANCE = 6
+    local KIND_NAMES = { "mine", "strike", "vortex", "explosive_barrel", "fire_barrel", "dance" }
 
     --- The projectile templates of the Karnak Twins' mines; the Twins' own and the same mine a Havoc mutator drops.
     local MINE_TEMPLATES = {
@@ -116,6 +124,38 @@ return function(env)
     local BLAST_REACH = 1
     local DEFAULT_MINE_BLAST_HEIGHT = 0.5
 
+    --- The rings of Rodin Karnak's dance in Spillway, of 1.14.0; the edges of the four rings, each
+    -- ring from one edge to the next, measured from the dance's centre. Within the first edge the
+    -- floor burns for the whole dance.
+    local DEFAULT_DANCE_RING_EDGES = { 3, 8, 13.5, 19, 24.5 }
+
+    --- Seconds from the start of a dance wave to its first burn, and to its end; the game's `delay`
+    -- plus the damage timing and the length of the boss's `tap_floor` animation, in 1.14.0.
+    local DEFAULT_DANCE_BURN_TIME = 4.8333
+    local DEFAULT_DANCE_WAVE_TIME = 8
+
+    --- Seconds before its first burn the game's burn flag is trusted in a wave, and seconds past its
+    -- end a wave is kept while no new one starts. The flag can stay on from the end of an earlier
+    -- dance, and a dance whose end is not seen leaves with its last wave.
+    local DANCE_BURN_GUARD = 0.5
+    local DANCE_WAVE_GRACE = 2
+
+    --- Seconds without a read after which a change of the safe ring is not taken as a wave's start.
+    -- Radar does not scan while its player is dead or captured or the radar is switched off, and
+    -- a wave whose start fell in such a pause would be timed from its late sight.
+    local DANCE_READ_GAP = 1
+
+    --- The boss whose dance is drawn, the synced fields of its game object, and where the game keeps its dance.
+    -- `safe_zone` is the safe ring's number, written at the start of each wave and never the number
+    -- it held before; `center_position` the dance's centre, written once when the boss spawns;
+    -- `should_play_damage_vfx` whether the rings burn and `dance_is_stopping` whether a dance ends.
+    local DANCE_BREED_NAME = "renegade_wizard"
+    local DANCE_FIELD_SAFE_RING = "safe_zone"
+    local DANCE_FIELD_CENTER = "center_position"
+    local DANCE_FIELD_BURNING = "should_play_damage_vfx"
+    local DANCE_FIELD_STOPPING = "dance_is_stopping"
+    local DANCE_ACTIONS_PATH = "scripts/settings/breed/breed_actions/renegade/renegade_wizard_actions"
+
     --- Seconds from a barrel's trigger to its blast; the game keeps the value in a local of the barrel's extension.
     local BARREL_FUSE_TIME = 3
 
@@ -126,6 +166,7 @@ return function(env)
     local PROJECTILE_DAMAGE_SYSTEM_NAME = "projectile_damage_system"
     local VORTEX_SYSTEM_NAME = "minion_vortex_system"
     local HAZARD_PROP_SYSTEM_NAME = "hazard_prop_system"
+    local BOSS_SYSTEM_NAME = "boss_system"
     local HAZARD_PROP_SETTINGS_PATH = "scripts/settings/hazard_prop/hazard_prop_settings"
 
     --- The marker kind and the blast zone option of each barrel kind, and the option's values for
@@ -146,15 +187,18 @@ return function(env)
     -- ----------------------------------------------------------------------------
 
     --- The zones handed to the renderer, in the order they appeared, the order they are drawn in.
-    -- A zone is `{ id, kind, x, y, z, fill_radius, ring_radius, faint_ring_radius, reach_radius,
-    -- reach_above, reach_below, show_t, end_t, faint_until_t, grow, duration, flash_end_t, visible,
-    -- listed, pass, unit, extension, entry, damage, impact_t, fuse_t, arm_time, readable, wanted,
-    -- on_radar }`. A zone is drawn while `visible` and from `show_t` until `end_t`, in the faint
-    -- look before `faint_until_t`, with a fill that grows over `duration` seconds until `end_t`
-    -- when `grow` is set, and with an outline and an icon that flash over `duration` seconds until
-    -- `flash_end_t`, the end of a mine's or a barrel's fuse, false while none runs. A zone's
+    -- A zone is `{ id, kind, x, y, z, fill_radius, ring_radius, faint_ring_radius, outer_radius,
+    -- core_radius, reach_radius, reach_above, reach_below, show_t, end_t, faint_until_t, grow,
+    -- duration, flash_end_t, burning, visible, listed, pass, unit, extension, entry, damage,
+    -- impact_t, fuse_t, arm_time, readable, wanted, on_radar, safe_ring, wave_t, read_t }`. A zone is drawn
+    -- while `visible` and from `show_t` until `end_t`, in the faint look before `faint_until_t`,
+    -- with a fill that grows over `duration` seconds until `end_t` when `grow` is set, and with an
+    -- outline and an icon that flash over `duration` seconds until `flash_end_t`, the end of a
+    -- mine's or a barrel's fuse or of a dance wave's warning, false while none runs. A zone's
     -- `reach_above` and `reach_below` say how far its centre may lie above and below a player's
-    -- feet while it may still reach them, a blast or a vortex's pull. A barrel's zone is visible while
+    -- feet while it may still reach them, a blast or a vortex's pull. A dance burns everywhere but
+    -- its safe ring, from `fill_radius` to `ring_radius`, out to `outer_radius`, the rest of it
+    -- only while `burning`, and within `core_radius` all along. A barrel's zone is visible while
     -- its blast zone option wants its outline (`wanted`) and its marker was among the targets of
     -- the last collection (`on_radar`, that collection's number). The fields from `listed` on
     -- belong to this module. `_visible_count` counts the visible zones.
@@ -171,6 +215,13 @@ return function(env)
     local _vortex_by_unit = {}
     local _barrel_by_unit = {}
     local _barrel_count = 0
+
+    --- The dance zone of each Rodin Karnak by his unit, and for every boss extension whether its unit is him.
+    local _dance_by_unit = {}
+    local _dancer_by_boss = {}
+
+    --- The edges of the dance's rings, read once per mission; see `DEFAULT_DANCE_RING_EDGES`.
+    local _dance_rings = nil
 
     --- The number of the last target collection tracking handed over; see `_sync_hazard_barrel_outlines`.
     local _radar_collection = 0
@@ -265,6 +316,8 @@ return function(env)
             fill_radius = 0,
             ring_radius = 0,
             faint_ring_radius = 0,
+            outer_radius = 0,
+            core_radius = 0,
             reach_radius = 0,
             reach_above = 0,
             reach_below = 0,
@@ -274,6 +327,7 @@ return function(env)
             grow = false,
             duration = 0,
             flash_end_t = false,
+            burning = false,
             visible = false,
             listed = false,
             pass = 0,
@@ -287,6 +341,9 @@ return function(env)
             readable = false,
             wanted = false,
             on_radar = false,
+            safe_ring = false,
+            wave_t = false,
+            read_t = false,
         }
     end
 
@@ -338,6 +395,8 @@ return function(env)
         table_clear(_strike_by_entry)
         table_clear(_vortex_by_unit)
         table_clear(_barrel_by_unit)
+        table_clear(_dance_by_unit)
+        table_clear(_dancer_by_boss)
         _zone_count = 0
         _visible_count = 0
         _barrel_count = 0
@@ -771,6 +830,295 @@ return function(env)
     end
 
     -- ----------------------------------------------------------------------------
+    -- Rodin Karnak's dance
+    -- ----------------------------------------------------------------------------
+
+    --- Returns the dance's rings and times from the boss's own action data, read once per mission.
+    -- The game keeps each ring as its inner and outer radius, and a wave's times as the delay before
+    -- the boss's animation and that animation's damage timing and length. Rings that do not follow
+    -- on from one another, or anything that cannot be read, give the game's values of 1.14.0.
+    -- treturn: tab `{ edges, ring_count, burn_time, wave_time }`; ring `r` spans `edges[r]` to `edges[r + 1]`
+    local function _dance_settings()
+        local settings = _dance_rings
+
+        if settings ~= nil then
+            return settings
+        end
+
+        local ok, actions = pcall(require, DANCE_ACTIONS_PATH)
+        local dance = ok and type(actions) == "table" and actions.dance or nil
+        local circles = type(dance) == "table" and dance.circle_settings or nil
+        local edges = nil
+        local ring_count = 0
+
+        if type(circles) == "table" then
+            edges = {}
+
+            local ring = circles[1]
+
+            while ring ~= nil do
+                local inner = type(ring) == "table" and _positive(ring.inner_radius, nil) or nil
+                local outer = type(ring) == "table" and _positive(ring.outer_radius, nil) or nil
+
+                if inner == nil or outer == nil or outer <= inner
+                    or ring_count > 0 and inner ~= edges[ring_count + 1] then
+                    edges = nil
+
+                    break
+                end
+
+                edges[ring_count + 1] = inner
+                edges[ring_count + 2] = outer
+                ring_count = ring_count + 1
+                ring = circles[ring_count + 1]
+            end
+        end
+
+        if edges == nil or ring_count == 0 then
+            edges = {}
+            ring_count = #DEFAULT_DANCE_RING_EDGES - 1
+
+            for e = 1, ring_count + 1 do
+                edges[e] = DEFAULT_DANCE_RING_EDGES[e]
+            end
+        end
+
+        local burn_time, wave_time = nil, nil
+
+        if type(dance) == "table" then
+            local events = dance.anim_event
+            local event = type(events) == "table" and events[1] or nil
+            local timings = dance.anim_damage_timings
+            local lengths = dance.anim_duration
+            local delay = _finite(dance.delay, -1)
+
+            if event ~= nil and delay >= 0 and type(timings) == "table" and type(lengths) == "table" then
+                local timing = _positive(timings[event], nil)
+                local length = _positive(lengths[event], nil)
+
+                if timing ~= nil and length ~= nil and length > timing then
+                    burn_time = delay + timing
+                    wave_time = delay + length
+                end
+            end
+        end
+
+        settings = {
+            edges = edges,
+            ring_count = ring_count,
+            burn_time = burn_time or DEFAULT_DANCE_BURN_TIME,
+            wave_time = wave_time or DEFAULT_DANCE_WAVE_TIME,
+        }
+        _dance_rings = settings
+
+        return settings
+    end
+
+    --- Starts following Rodin Karnak's dance, at the centre the game draws its rings around.
+    -- The game burns every player outside the safe ring by their distance from the centre in all
+    -- three directions, at any height. Farther above or below the centre than the outermost ring is
+    -- wide no ring is safe, so the zone reaches a player only within that height, where the renderer
+    -- draws each ring where it meets them. The zone is listed at once, after the read of its centre,
+    -- and stays hidden while that centre cannot be read.
+    -- param: unit the boss's unit
+    -- tab: extension the boss's boss extension
+    -- number: now gameplay time
+    -- treturn: tab dance zone
+    local function _new_dance(unit, extension, now)
+        local dance = _new_zone(KIND_DANCE)
+        local settings = _dance_settings()
+        local edges = settings.edges
+        local outer = edges[settings.ring_count + 1]
+
+        dance.unit = unit
+        dance.extension = extension
+        dance.core_radius = edges[1]
+        dance.outer_radius = outer
+        dance.reach_radius = outer
+        dance.reach_above = outer
+        dance.reach_below = outer
+
+        local x, y, z = _vector3_components(_safe_unit_game_object_field(unit, DANCE_FIELD_CENTER))
+
+        if _finite_point(x, y, z) then
+            dance.x = x
+            dance.y = y
+            dance.z = z
+            dance.readable = true
+        end
+
+        _dance_by_unit[unit] = dance
+        _list_zone(dance, now)
+
+        return dance
+    end
+
+    --- Follows one dance through its waves; which ring is safe, whether it burns, and when the dance ends.
+    -- A wave starts when the safe ring's number changes, which the game makes it do at the start of
+    -- every wave, and its rings burn from the game's damage timing until its end, while the game's
+    -- burn flag is on. The flag is trusted only from shortly before that timing, since it can stay on
+    -- from an earlier dance. Until the burn the safe ring's outlines flash, faster as it nears. A
+    -- number the zone had not seen a change to yet, the one at its first sight among them, starts no
+    -- wave, so a player who joins during a dance sees it from its next wave. Nor does a change read
+    -- after `DANCE_READ_GAP` seconds without a read, which ends the wave before it; a number that did
+    -- not change in such a pause still belongs to the running wave, since the game never sets the
+    -- number it held, and a pause long enough for two changes outlasts the wave. The dance ends when
+    -- the game says so, or when no new wave starts within `DANCE_WAVE_GRACE` seconds of the last one's
+    -- end.
+    -- tab: dance dance zone
+    -- number: now gameplay time
+    local function _update_dance(dance, now)
+        local unit = dance.unit
+        local settings = _dance_rings
+        local wave_t = dance.wave_t
+        local read_t = dance.read_t
+        local gap = read_t ~= false and now - read_t > DANCE_READ_GAP
+        local started = false
+        local end_reason = nil
+
+        dance.read_t = now
+
+        if not dance.readable then
+            local x, y, z = _vector3_components(_safe_unit_game_object_field(unit, DANCE_FIELD_CENTER))
+
+            if _finite_point(x, y, z) then
+                dance.x = x
+                dance.y = y
+                dance.z = z
+                dance.readable = true
+            end
+        end
+
+        local safe_ring = _safe_unit_game_object_field(unit, DANCE_FIELD_SAFE_RING)
+
+        if type(safe_ring) == "number" and safe_ring ~= dance.safe_ring then
+            local first = dance.safe_ring == false or gap
+            local edges = settings.edges
+            local inner = edges[safe_ring]
+            local outer = safe_ring <= settings.ring_count and edges[safe_ring + 1] or nil
+
+            dance.safe_ring = safe_ring
+
+            if gap then
+                end_reason = "gap"
+            end
+
+            if not first and inner ~= nil and outer ~= nil then
+                wave_t = now
+                started = true
+                dance.fill_radius = inner
+                dance.ring_radius = outer
+                dance.flash_end_t = now + settings.burn_time
+                dance.duration = settings.burn_time
+                dance.burning = false
+
+                if _debug_logs_on() then
+                    mod:info(string_format(
+                        "[Radar] hazard zone dance wave | id=%d safe=%d inner=%.1f outer=%.1f t=%.2f", dance.id,
+                        safe_ring, inner, outer, now))
+                end
+            end
+        end
+
+        local stopping = _safe_unit_game_object_field(unit, DANCE_FIELD_STOPPING) == true
+
+        if wave_t ~= false and not started then
+            if end_reason == nil then
+                if stopping then
+                    end_reason = "stopping"
+                elseif now > wave_t + settings.wave_time + DANCE_WAVE_GRACE then
+                    end_reason = "no_wave"
+                end
+            end
+
+            if end_reason ~= nil then
+                if _debug_logs_on() then
+                    mod:info(string_format("[Radar] hazard zone dance end | id=%d reason=%s t=%.2f", dance.id,
+                        end_reason, now))
+                end
+
+                wave_t = false
+            end
+        end
+
+        local burning = false
+
+        if wave_t ~= false and now >= wave_t + settings.burn_time - DANCE_BURN_GUARD then
+            burning = _safe_unit_game_object_field(unit, DANCE_FIELD_BURNING) == true
+
+            if burning and not dance.burning and _debug_logs_on() then
+                mod:info(string_format("[Radar] hazard zone dance burn | id=%d after=%.2f t=%.2f", dance.id,
+                    now - wave_t, now))
+            end
+        end
+
+        if burning then
+            dance.flash_end_t = false
+        end
+
+        dance.wave_t = wave_t
+        dance.burning = burning
+        dance.visible = dance.readable and wave_t ~= false and not stopping
+    end
+
+    --- Follows Rodin Karnak, the boss of Spillway, and draws his dance while it runs.
+    -- He is found among the game's bosses once, by his breed, and his dance is read from the fields
+    -- the game syncs on his game object to every machine, which its own rings are drawn from. A
+    -- dance whose boss leaves leaves with it.
+    -- number: now gameplay time
+    -- bool: shown whether the option of his rings is on
+    local function _scan_dances(now, shown)
+        if not shown then
+            return
+        end
+
+        local system = _safe_extension_system(BOSS_SYSTEM_NAME)
+        local map_getter = system and system.unit_to_extension_map
+
+        if type(map_getter) ~= "function" then
+            return
+        end
+
+        local map = map_getter(system)
+
+        if type(map) ~= "table" then
+            return
+        end
+
+        local pass = _pass
+
+        for unit, extension in pairs(map) do
+            local dancer = _dancer_by_boss[extension]
+
+            if dancer == nil then
+                local breed_name = _safe_unit_data_breed_name(unit)
+
+                if breed_name ~= nil then
+                    dancer = breed_name == DANCE_BREED_NAME
+                    _dancer_by_boss[extension] = dancer
+                end
+            end
+
+            if dancer then
+                local dance = _dance_by_unit[unit]
+
+                if dance ~= nil and dance.extension ~= extension then
+                    _dance_by_unit[unit] = nil
+                    _unlist_zone(dance, now)
+                    dance = nil
+                end
+
+                if dance == nil then
+                    dance = _new_dance(unit, extension, now)
+                end
+
+                dance.pass = pass
+                _update_dance(dance, now)
+            end
+        end
+    end
+
+    -- ----------------------------------------------------------------------------
     -- Barrels
     -- ----------------------------------------------------------------------------
 
@@ -942,9 +1290,9 @@ return function(env)
     -- ----------------------------------------------------------------------------
 
     --- Removes the zones that left in this scan from the list and counts the visible ones.
-    -- The others keep their order. A strike or a vortex not seen in this scan has left; every
-    -- other zone leaves when its own scan unlisted it. In debug mode a strike's end also writes
-    -- when its warning showed and when its bolt landed.
+    -- The others keep their order. A strike, a vortex or a dance not seen in this scan has left;
+    -- every other zone leaves when its own scan unlisted it. In debug mode a strike's end also
+    -- writes when its warning showed and when its bolt landed.
     -- number: now gameplay time
     local function _finish_pass(now)
         local zones = _zones
@@ -956,13 +1304,18 @@ return function(env)
             local zone = zones[k]
             local kind = zone.kind
 
-            if zone.listed and (kind == KIND_STRIKE or kind == KIND_VORTEX) and zone.pass ~= pass then
+            if zone.listed and (kind == KIND_STRIKE or kind == KIND_VORTEX or kind == KIND_DANCE)
+                and zone.pass ~= pass then
                 zone.listed = false
 
                 if kind == KIND_STRIKE then
                     _strike_by_entry[zone.entry] = nil
-                elseif _vortex_by_unit[zone.unit] == zone then
-                    _vortex_by_unit[zone.unit] = nil
+                elseif kind == KIND_VORTEX then
+                    if _vortex_by_unit[zone.unit] == zone then
+                        _vortex_by_unit[zone.unit] = nil
+                    end
+                elseif _dance_by_unit[zone.unit] == zone then
+                    _dance_by_unit[zone.unit] = nil
                 end
 
                 if _debug_logs_on() then
@@ -995,11 +1348,12 @@ return function(env)
     end
 
     --- Runs one scan; inside `pcall` from `_scan_hazard_zones`.
-    -- Reads the three options, then the mines and the barrels on the droppable tick, and the strikes
-    -- and the vortices on every scan, since they move or end within a second. A strike or a vortex
-    -- whose option is off is not read and so leaves; a mine whose option is off is still followed,
-    -- hidden, so it shows at once when the option is switched on. The barrels are always read, with
-    -- their blast zone options, since their markers flash by their fuse whatever those options are.
+    -- Reads the four options, then the mines and the barrels on the droppable tick, and the strikes,
+    -- the vortices and the dances on every scan, since they move, end or change within a second. A
+    -- strike, a vortex or a dance whose option is off is not read and so leaves; a mine whose option
+    -- is off is still followed, hidden, so it shows at once when the option is switched on. The
+    -- barrels are always read, with their blast zone options, since their markers flash by their
+    -- fuse whatever those options are.
     -- number: now gameplay time
     -- bool: full whether the droppable tick is due
     local function _scan(now, full)
@@ -1008,6 +1362,7 @@ return function(env)
         local mines_shown = mod:get("show_hazard_twin_mines") ~= false
         local storm_shown = mod:get("show_hazard_voltaic_storm") ~= false
         local vortex_shown = mod:get("show_hazard_dust_vortex") ~= false
+        local dance_shown = mod:get("show_hazard_spillway_rings") ~= false
 
         if full then
             _scan_mines(now, mines_shown)
@@ -1016,6 +1371,7 @@ return function(env)
 
         _scan_strikes(now, storm_shown)
         _scan_vortices(now, vortex_shown)
+        _scan_dances(now, dance_shown)
         _finish_pass(now)
     end
 
@@ -1044,6 +1400,7 @@ return function(env)
         _drop_state()
         _expedition_logic = nil
         _barrel_radii = nil
+        _dance_rings = nil
         _next_id = 1
         _retry_t = 0
         _last_logged_failure = nil
@@ -1122,7 +1479,7 @@ return function(env)
     -- Called on every radar draw, and answers nil at once while no zone is visible. The list and its
     -- zones belong to this module and are only to be read; a zone whose `visible` is false is skipped.
     -- treturn: ?tab zones in the order they are drawn in, each with its `kind` (1 mine, 2 strike, 3
-    --   vortex, 4 explosive barrel, 5 fire barrel), centre, radii and timings
+    --   vortex, 4 explosive barrel, 5 fire barrel, 6 dance), centre, radii and timings
     -- treturn: ?int number of zones
     function mod:get_hazard_zones()
         if _visible_count <= 0 then
