@@ -2189,6 +2189,7 @@ do
         beast_of_nurgle_slime = "SLIME",
         havoc_enemy_corruption_liquid = "SLIME",
         prop_corruptor = "SLIME",
+        nurgle_slime_world = "SLIME",
     }
     local allow_list = hazard_source:match("local FAMILY_BY_TEMPLATE = {(.-)" .. LF .. "    }") or ""
     local listed = 0
@@ -2198,11 +2199,11 @@ do
         check(DRAWN[name] == family, name .. " is on the allow-list as " .. family)
     end
 
-    check(listed == 17, "the allow-list holds " .. listed .. " templates instead of the 17 a capture has shown")
+    check(listed == 18, "the allow-list holds " .. listed .. " templates instead of the 18 a capture has shown")
 
     for _, name in ipairs({
         "fire_grenade", "broker_tox_grenade", "fire_trap", "shock_trap", "promethium",
-        "ambush_disappear_toxic_gas", "nurgle_slime_world", "prop_druglab_tank", "prop_filtration_tank",
+        "ambush_disappear_toxic_gas", "prop_druglab_tank", "prop_filtration_tank",
         "twin_grenade_gas", "toxic_gas",
     }) do
         check(allow_list:find(LF .. "        " .. name .. " = ", 1, true) == nil,
@@ -2378,6 +2379,7 @@ do
         show_hazard_slime_patches_tooltip = {
             "loc_breed_display_name_chaos_beast_of_nurgle",
             "loc_havoc_enemies_corrupted_name",
+            "loc_mission_name_cm_habs",
         },
     }
 

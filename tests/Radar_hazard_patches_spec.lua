@@ -41,6 +41,7 @@ local DRAWN_TEMPLATES = {
     beast_of_nurgle_slime = { SLIME, 1 },
     havoc_enemy_corruption_liquid = { SLIME, 1 },
     prop_corruptor = { SLIME, 0.65 },
+    nurgle_slime_world = { SLIME, 1 },
 }
 local FAINT_TEMPLATES = { buildup_twin_toxic_gas = true, buildup_twin_toxic_gas_slow = true }
 local OTHER_TEMPLATES = {
@@ -50,7 +51,6 @@ local OTHER_TEMPLATES = {
     shock_trap = 0.75,
     promethium = 0.75,
     ambush_disappear_toxic_gas = 3,
-    nurgle_slime_world = 1,
     prop_druglab_tank = 0.4,
     prop_filtration_tank = 0.8,
     twin_grenade_gas = 1,
@@ -600,7 +600,7 @@ test("only the templates on the allow-list are drawn, each as its family", funct
         drawn = drawn + 1
     end
 
-    assert_equal(17, drawn, "templates on the spec's list")
+    assert_equal(18, drawn, "templates on the spec's list")
     assert_equal(drawn, seen, "templates drawn")
     assert_equal(0, harness.lines_with("failed"), "a liquid area that is not drawn was read")
 end)
@@ -608,6 +608,41 @@ end)
 -- ------------------------------------------------------------------------------------------
 -- Footprints
 -- ------------------------------------------------------------------------------------------
+
+--- A pool of Hab Dreyko's own slime from a client capture on 2026-12-06; its unit's position and
+-- its 87 cells as the client read them, `{ x, y, z, filled }`, 60 of them filled.
+local HAB_DREYKO_SLIME_UNIT = { x = 168.178, y = -328.963, z = 10.187 }
+local HAB_DREYKO_SLIME_CELLS = {
+    { 168.72, -331.50, 9.62, 1 }, { 167.24, -330.64, 9.49, 1 }, { 172.66, -331.50, 9.37, 0 },
+    { 168.72, -329.78, 10.11, 1 }, { 171.18, -330.64, 9.49, 1 }, { 167.24, -328.92, 9.99, 1 },
+    { 165.64, -328.06, 9.99, 1 }, { 171.18, -328.92, 9.74, 1 }, { 169.70, -328.06, 10.23, 1 },
+    { 173.64, -329.78, 9.37, 0 }, { 168.22, -334.21, 9.12, 0 }, { 172.16, -328.92, 9.62, 1 },
+    { 166.62, -333.35, 9.25, 1 }, { 163.67, -326.33, 9.12, 0 }, { 165.15, -332.49, 9.37, 1 },
+    { 170.69, -333.35, 9.37, 0 }, { 163.67, -331.50, 9.37, 0 }, { 169.21, -332.49, 9.49, 1 },
+    { 167.73, -331.50, 9.49, 1 }, { 171.67, -326.33, 9.62, 0 }, { 166.13, -330.64, 9.49, 1 },
+    { 171.67, -331.50, 9.49, 1 }, { 167.73, -329.78, 9.74, 1 }, { 170.19, -330.64, 9.62, 1 },
+    { 166.13, -328.92, 9.86, 1 }, { 164.65, -328.06, 9.74, 1 }, { 170.19, -328.92, 9.99, 1 },
+    { 168.72, -328.06, 10.48, 1 }, { 172.66, -329.78, 9.49, 1 }, { 167.24, -334.21, 9.12, 0 },
+    { 164.16, -327.19, 9.49, 1 }, { 165.64, -333.35, 9.37, 1 }, { 164.16, -332.49, 9.37, 0 },
+    { 169.70, -333.35, 9.37, 1 }, { 172.16, -327.19, 9.62, 0 }, { 166.62, -331.50, 9.37, 1 },
+    { 172.16, -332.49, 9.25, 0 }, { 165.15, -330.64, 9.37, 1 }, { 170.69, -331.50, 9.49, 1 },
+    { 165.15, -328.92, 9.74, 1 }, { 173.15, -330.64, 9.37, 0 }, { 169.21, -328.92, 10.23, 1 },
+    { 167.73, -328.06, 10.36, 1 }, { 171.67, -329.78, 9.62, 1 }, { 166.13, -334.21, 9.25, 0 },
+    { 171.67, -328.06, 9.74, 1 }, { 164.65, -333.35, 9.37, 0 }, { 170.19, -334.21, 9.25, 0 },
+    { 168.72, -333.35, 9.37, 1 }, { 172.66, -328.06, 9.62, 0 }, { 167.24, -332.49, 9.25, 1 },
+    { 165.15, -334.21, 9.37, 0 }, { 165.64, -331.50, 9.37, 1 }, { 168.22, -332.49, 9.37, 1 },
+    { 171.18, -332.49, 9.37, 1 }, { 164.16, -330.64, 9.25, 1 }, { 169.70, -331.50, 9.62, 1 },
+    { 170.69, -326.33, 9.99, 0 }, { 170.19, -327.19, 10.23, 0 }, { 168.22, -330.64, 9.74, 1 },
+    { 171.18, -327.19, 9.86, 1 }, { 162.68, -329.78, 9.49, 0 }, { 169.70, -329.78, 9.86, 1 },
+    { 172.16, -330.64, 9.49, 1 }, { 165.15, -325.47, 9.49, 0 }, { 166.62, -329.78, 9.62, 1 },
+    { 164.16, -325.47, 9.49, 0 }, { 168.22, -328.92, 10.23, 1 }, { 166.62, -328.06, 10.11, 1 },
+    { 170.69, -329.78, 9.62, 1 }, { 165.15, -327.19, 9.74, 1 }, { 163.67, -328.06, 9.25, 0 },
+    { 170.69, -328.06, 9.99, 1 }, { 163.67, -329.78, 9.25, 1 }, { 165.64, -329.78, 9.62, 1 },
+    { 169.21, -334.21, 9.25, 0 }, { 173.15, -328.92, 9.49, 0 }, { 169.21, -330.64, 9.74, 1 },
+    { 167.73, -333.35, 9.25, 1 }, { 164.65, -329.78, 9.37, 1 }, { 164.65, -326.33, 9.49, 1 },
+    { 166.13, -332.49, 9.37, 1 }, { 171.67, -333.35, 9.37, 0 }, { 164.65, -331.50, 9.37, 1 },
+    { 164.16, -328.92, 9.49, 1 }, { 170.19, -332.49, 9.49, 1 }, { 163.18, -330.64, 9.49, 0 },
+}
 
 --- Adds the same irregular patch to a harness; a blob with a hole, a rim and a second arm.
 local function add_blob(harness, template_name, patch_options)
@@ -653,6 +688,34 @@ test("a client's rounded cells give the rectangles of the host's exact ones", fu
             + math.abs(client_offset(cell * ROW_PER_CELL) - cell * ROW_PER_CELL)
 
         assert_true(off > 1e-6, name .. ": the client cells were not rounded")
+    end
+end)
+
+test("Hab Dreyko's slime as a client received it is drawn where it fills, and only there", function()
+    local harness = new_harness()
+    local patch = harness.add_patch("nurgle_slime_world", { position = HAB_DREYKO_SLIME_UNIT })
+
+    for k, cell in ipairs(HAB_DREYKO_SLIME_CELLS) do
+        patch.extension._flow[k] = {
+            full = cell[4] == 1,
+            position = { unbox = function() return { x = cell[1], y = cell[2], z = cell[3] } end },
+        }
+    end
+
+    harness.scan(1)
+
+    local record = harness.patches()[1]
+
+    assert_true(record ~= nil, "the pool was not drawn")
+    assert_equal(SLIME, record.family, "the family")
+    assert_true(record.refused == nil, "a cell of the pool lay off the grid")
+    assert_equal(60, record.full, "filled cells")
+
+    local list = rectangles(record)
+
+    for k, cell in ipairs(HAB_DREYKO_SLIME_CELLS) do
+        assert_equal(cell[4] == 1 and 1 or 0, covering(list, cell[1], cell[2]),
+            "cell " .. k .. (cell[4] == 1 and ", filled," or ", on the rim,") .. " under the rectangles")
     end
 end)
 

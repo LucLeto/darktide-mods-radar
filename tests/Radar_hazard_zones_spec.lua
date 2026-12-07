@@ -1289,6 +1289,8 @@ test("debug logs write each new zone, each end, a mine's effects and a barrel's 
     assert_equal(1, harness.lines_with("kind=explosive_barrel"), "the barrel's line")
     assert_equal(1, harness.lines_with("[Radar] hazard zone barrel triggered | id=2 left=3.00"), "the trigger line")
     assert_equal(1, harness.lines_with("kind=strike"), "the strike's line")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone | id=4 kind=vortex x=5.0 y=5.0 z=0.0 fill=3.2 ring=8.4"),
+        "the vortex's line at its place")
 
     -- A strike's end says when its warning showed and when its bolt landed, and a vortex's end when
     -- it left.

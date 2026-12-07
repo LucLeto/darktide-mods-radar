@@ -33,7 +33,9 @@
 -- vortex carry the same warning icon in their middle, in the zone's colour over eight dark copies of
 -- itself one pixel off in each direction, which outline it so it reads on its zone, above the frame
 -- and below the markers. The icon spans no more than three fifths of its zone's width, down to a
--- smallest size, so a zone zoomed out still shows around it and a strike's fill is seen growing.
+-- smallest size, so a zone zoomed out still shows around it and a strike's fill is seen growing;
+-- zoomed out past that size, the icon covers more of its zone, and all of it once the zone is
+-- narrower than the smallest size.
 -- While a mine's or a barrel's fuse runs, its outline and its icon flash in the yellow the Pox Gas
 -- indicator blinks with. A barrel's outline takes the colour of its marker, which flashes with it
 -- through `flash_marker_visual`, and goes with that marker; it is drawn only while the barrel lies

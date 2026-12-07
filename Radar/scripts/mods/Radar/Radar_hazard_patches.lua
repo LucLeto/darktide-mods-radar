@@ -77,7 +77,8 @@ return function(env)
     -- Scab Bomber's grenade, of a barrel, of a Scab Flamer's stream and of its exploding backpack;
     -- the green fire of a Dreg Tox Flamer's stream and of its backpack; the gas of a Tox Bomber's
     -- grenade, of Rotten Armour and of the Karnak Twins with its buildup; the slime of a Beast of
-    -- Nurgle, of The Blight Spreads and of a dying Corruptor. A template that only affects the
+    -- Nurgle, of The Blight Spreads, of a dying Corruptor and the slime Hab Dreyko itself pours out
+    -- in bursts, which hurts as The Blight Spreads' does. A template that only affects the
     -- players' enemies, or that no capture has shown, is not listed.
     local FAMILY_BY_TEMPLATE = {
         renegade_grenadier_fire_grenade = FAMILY_FIRE,
@@ -97,6 +98,7 @@ return function(env)
         beast_of_nurgle_slime = FAMILY_SLIME,
         havoc_enemy_corruption_liquid = FAMILY_SLIME,
         prop_corruptor = FAMILY_SLIME,
+        nurgle_slime_world = FAMILY_SLIME,
     }
 
     --- Templates drawn in the faint look on every floor.

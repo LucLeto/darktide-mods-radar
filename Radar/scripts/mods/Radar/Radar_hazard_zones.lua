@@ -382,9 +382,11 @@ return function(env)
 
     --- Records a Karnak Twins' mine's impact or fuse when the game plays its effect.
     -- A mine is followed from its first impact, which starts its arming time, and the fuse starts
-    -- its flash and the time left until the blast. A mine first seen by its fuse, as a joining
-    -- player sees one, counts as armed. Runs inside the game's effect call, so it reads plain
-    -- fields and changes nothing of the game.
+    -- its flash and the time left until the blast. A mine first seen by its fuse counts as armed.
+    -- For each mine the game plays a joining player its fuse if it was set off and then its impact
+    -- if it landed, so a mine set off before the join flashes at once and one that lies waiting is
+    -- faint for its arming time from the join. Runs inside the game's effect call, so it reads
+    -- plain fields and changes nothing of the game.
     -- tab: extension projectile effect extension
     -- string: effect_type `impact` or `fuse`
     local function _record_mine_effect(extension, effect_type)
@@ -662,12 +664,12 @@ return function(env)
     --- Starts following a Dust Vortex with the radii and the height its extension and template hold.
     -- The game pulls in and grabs a player whose feet lie from half the vortex's height below it to
     -- its height above it, so the vortex reaches a player while it lies up to half its height above
-    -- their feet and up to its height below them.
+    -- their feet and up to its height below them. The scan lists the zone after reading its place, so
+    -- its debug line shows where it is; a vortex whose place cannot be read is listed hidden.
     -- param: unit vortex unit
     -- tab: extension vortex extension
-    -- number: now gameplay time
     -- treturn: tab vortex zone
-    local function _new_vortex(unit, extension, now)
+    local function _new_vortex(unit, extension)
         local vortex = _new_zone(KIND_VORTEX)
         local template = rawget(extension, "_vortex_template")
 
@@ -688,7 +690,6 @@ return function(env)
         end
 
         _vortex_by_unit[unit] = vortex
-        _list_zone(vortex, now)
 
         return vortex
     end
@@ -731,8 +732,10 @@ return function(env)
                 vortex = nil
             end
 
-            if vortex == nil then
-                vortex = _new_vortex(unit, extension, now)
+            local new = vortex == nil
+
+            if new then
+                vortex = _new_vortex(unit, extension)
             end
 
             local box = rawget(extension, "_vfx_pos")
@@ -759,6 +762,10 @@ return function(env)
                 vortex.faint_until_t = -math_huge
             else
                 vortex.faint_until_t = math_huge
+            end
+
+            if new then
+                _list_zone(vortex, now)
             end
         end
     end
