@@ -16,28 +16,38 @@
 -- decal shows until the bolt lands, with the decal's radius from the event's settings.
 --
 -- A Dust Vortex is a minion whose vortex extension, on the host and on a client, keeps its
--- position, its grab and pull radii and whether it is active; its slow radius is in its template.
+-- position, its grab and pull radii, its height and whether it is active; its slow radius is in
+-- its template.
 --
 -- A barrel's state and content are kept by its hazard prop extension on every machine. Its blast
 -- radius is the radius of the game's explosion template for its content. Its fuse runs on the host
 -- only, so a client counts it from the moment it sees the barrel triggered. A barrel's marker
 -- reads the end of that fuse through `_hazard_barrel_fuse_end_t`, and its outline flashes over the
 -- fuse with the marker, as a mine's does over its own. The blast outline belongs to the
--- marker; each barrel kind has its own blast zone option under its marker option, and a barrel
--- whose marker is not shown, switched off or untagged while only tagged items are, has no outline.
+-- marker; each barrel kind has its own blast zone option under its marker option, and an outline
+-- that option wants is drawn only while the barrel's marker is on the radar. Tracking hands over
+-- the targets of each collection through `_sync_hazard_barrel_outlines`, so whatever leaves a
+-- barrel's marker out, the radar range, the marker filters or the marker limit, leaves its
+-- outline out too.
+--
+-- A blast and a vortex's pull reach only so far up and down. The game finds the players a blast can
+-- hit by their feet, within its radius and 1 m more, before it checks their hips, and a mine blasts
+-- half a metre above where it lies. A vortex pulls in and grabs a player whose feet lie from half
+-- its height below it to its height above it. So every zone carries how far its centre may lie above
+-- and below a player's feet while it may still reach them, and the renderer draws it in full within
+-- that span.
 --
 -- The scan reads plain fields on every radar scan, the mines and the barrels on the droppable tick
 -- only, and creates a table only for a hazard it sees for the first time.
 --
 -- Installer module, installed with the feature modules into Radar's shared runtime environment
--- (see `Radar.lua`). Contributes `_scan_hazard_zones`, `_reset_hazard_zone_state` and
--- `_hazard_barrel_fuse_end_t`, the `mod` method `get_hazard_zones` for the patch renderer, the
--- hook on `ProjectileFxExtension.start_fx`, and chains `mod.on_disabled`. Relies on
--- `_safe_extension_system`, `_safe_unit_alive`, `_safe_unit_position`, `_safe_gameplay_time`,
--- `_safe_game_mode`, `_safe_game_mode_name` and `_vector3_components` from
--- `Radar_runtime_helpers.lua`, on `_hazard_prop_position` from `Radar_pickups.lua`, on
--- `_kind_enabled` and `mod:get_show_only_tagged_items` from `Radar_tracking.lua` and on
--- `_marked_by_player_slot_for_unit` from `Radar_players.lua`.
+-- (see `Radar.lua`). Contributes `_scan_hazard_zones`, `_reset_hazard_zone_state`,
+-- `_hazard_barrel_fuse_end_t` and `_sync_hazard_barrel_outlines`, the `mod` method
+-- `get_hazard_zones` for the patch renderer, the hook on `ProjectileFxExtension.start_fx`, and
+-- chains `mod.on_disabled`. Relies on `_safe_extension_system`, `_safe_unit_alive`,
+-- `_safe_unit_position`, `_safe_gameplay_time`, `_safe_game_mode`, `_safe_game_mode_name` and
+-- `_vector3_components` from `Radar_runtime_helpers.lua` and on `_hazard_prop_position` from
+-- `Radar_pickups.lua`.
 -- module: Radar_hazard_zones
 -- author: LucLeto
 return function(env)
@@ -81,9 +91,10 @@ return function(env)
     }
 
     --- The game's values of 1.13.4, used where a template cannot be read.
-    -- A mine triggers for a player within 2 m, arms 3 s after its first impact, blasts 1 s after
-    -- its trigger and hurts within 3 m. A strike hurts within 5 m. A vortex grabs within 3 m, pulls
-    -- within 8 m and slows within 14 m. An explosive barrel blasts within 6 m, a fire barrel 5 m.
+    -- A mine triggers for a player whose feet come within 2 m and 1 m more, arms 3 s after its first
+    -- impact, blasts 1 s after its trigger and hurts within 3 m. A strike hurts within 5 m. A vortex
+    -- grabs within 3 m, pulls within 8 m, slows within 14 m and is 13 m tall. An explosive barrel
+    -- blasts within 6 m, a fire barrel 5 m.
     local DEFAULT_MINE_TRIGGER_RADIUS = 2
     local DEFAULT_MINE_BLAST_RADIUS = 3
     local DEFAULT_MINE_ARM_TIME = 3
@@ -92,8 +103,18 @@ return function(env)
     local DEFAULT_VORTEX_GRAB_RADIUS = 3
     local DEFAULT_VORTEX_PULL_RADIUS = 8
     local DEFAULT_VORTEX_SLOW_RADIUS = 14
+    local DEFAULT_VORTEX_HEIGHT = 13
     local DEFAULT_EXPLOSIVE_BARREL_RADIUS = 6
     local DEFAULT_FIRE_BARREL_RADIUS = 5
+
+    --- How far past its radius a blast may reach a player's feet, and how high above where it lies a mine blasts.
+    -- The game finds the players a blast can hit by their feet, within its radius and 1 m more, the
+    -- broadphase radius of a player, and then hurts those whose hips lie within the radius and half a
+    -- metre more. A hit needs both, so the first bounds the reach above and below in every pose, also
+    -- below a player hanging from a ledge, whose unit the game keeps at the hands. A mine's template
+    -- keeps its height as `explosion_z_offset`, half a metre in 1.13.4.
+    local BLAST_REACH = 1
+    local DEFAULT_MINE_BLAST_HEIGHT = 0.5
 
     --- Seconds from a barrel's trigger to its blast; the game keeps the value in a local of the barrel's extension.
     local BARREL_FUSE_TIME = 3
@@ -108,7 +129,7 @@ return function(env)
     local HAZARD_PROP_SETTINGS_PATH = "scripts/settings/hazard_prop/hazard_prop_settings"
 
     --- The marker kind and the blast zone option of each barrel kind, and the option's values for
-    -- no outline and for one around every barrel. Every other value, the default among them, draws
+    -- no outline and for one around every barrel. Every other value, the default among them, wants
     -- the outline while a barrel's fuse runs.
     local EXPLOSIVE_BARREL_MARKER_KIND = "hazard_explosive_barrel"
     local FIRE_BARREL_MARKER_KIND = "hazard_fire_barrel"
@@ -126,13 +147,17 @@ return function(env)
 
     --- The zones handed to the renderer, in the order they appeared, the order they are drawn in.
     -- A zone is `{ id, kind, x, y, z, fill_radius, ring_radius, faint_ring_radius, reach_radius,
-    -- show_t, end_t, faint_until_t, grow, duration, flash_end_t, visible, listed, pass, unit,
-    -- extension, entry, damage, impact_t, fuse_t, arm_time, readable }`. It is drawn while
-    -- `visible` and from `show_t` until `end_t`, in the faint look before `faint_until_t`, with a
-    -- fill that grows over `duration` seconds until `end_t` when `grow` is set, and with an outline
-    -- and an icon that flash over `duration` seconds until `flash_end_t`, the end of a mine's or a
-    -- barrel's fuse, false while none runs. The fields from `listed` on belong to this module.
-    -- `_visible_count` counts the visible zones.
+    -- reach_above, reach_below, show_t, end_t, faint_until_t, grow, duration, flash_end_t, visible,
+    -- listed, pass, unit, extension, entry, damage, impact_t, fuse_t, arm_time, readable, wanted,
+    -- on_radar }`. A zone is drawn while `visible` and from `show_t` until `end_t`, in the faint
+    -- look before `faint_until_t`, with a fill that grows over `duration` seconds until `end_t`
+    -- when `grow` is set, and with an outline and an icon that flash over `duration` seconds until
+    -- `flash_end_t`, the end of a mine's or a barrel's fuse, false while none runs. A zone's
+    -- `reach_above` and `reach_below` say how far its centre may lie above and below a player's
+    -- feet while it may still reach them, a blast or a vortex's pull. A barrel's zone is visible while
+    -- its blast zone option wants its outline (`wanted`) and its marker was among the targets of
+    -- the last collection (`on_radar`, that collection's number). The fields from `listed` on
+    -- belong to this module. `_visible_count` counts the visible zones.
     local _zones = {}
     local _zone_count = 0
     local _visible_count = 0
@@ -146,6 +171,9 @@ return function(env)
     local _vortex_by_unit = {}
     local _barrel_by_unit = {}
     local _barrel_count = 0
+
+    --- The number of the last target collection tracking handed over; see `_sync_hazard_barrel_outlines`.
+    local _radar_collection = 0
 
     --- The number of the running scan, which every zone seen in it carries as `pass`.
     local _pass = 0
@@ -200,6 +228,18 @@ return function(env)
         return fallback
     end
 
+    --- Returns a value when it is a finite number, otherwise the fallback.
+    -- param: value value read from the game
+    -- number: fallback value used instead
+    -- treturn: number
+    local function _finite(value, fallback)
+        if type(value) == "number" and value == value and value > -math_huge and value < math_huge then
+            return value
+        end
+
+        return fallback
+    end
+
     --- Returns whether three values are finite numbers.
     -- treturn: bool
     local function _finite_point(x, y, z)
@@ -226,6 +266,8 @@ return function(env)
             ring_radius = 0,
             faint_ring_radius = 0,
             reach_radius = 0,
+            reach_above = 0,
+            reach_below = 0,
             show_t = -math_huge,
             end_t = math_huge,
             faint_until_t = -math_huge,
@@ -243,7 +285,18 @@ return function(env)
             fuse_t = false,
             arm_time = 0,
             readable = false,
+            wanted = false,
+            on_radar = false,
         }
+    end
+
+    --- Sets how far a blast zone's centre may lie above and below a player's feet while its blast may still reach them.
+    -- tab: zone blast zone
+    -- number: radius blast radius in metres
+    -- number: height how far above the zone's centre the blast goes off, in metres
+    local function _set_blast_reach(zone, radius, height)
+        zone.reach_above = radius + BLAST_REACH - height
+        zone.reach_below = radius + BLAST_REACH + height
     end
 
     --- Appends a zone to the list the renderer is handed, and writes it in debug mode.
@@ -296,7 +349,9 @@ return function(env)
 
     --- Reads a mine's radii and times from its projectile template.
     -- The trigger radius becomes the fill radius and the blast radius of its explosion template
-    -- the outline, up to which the renderer fills a mine; the template's arming and fuse times follow.
+    -- the outline, up to which the renderer fills a mine; the template's arming and fuse times
+    -- follow, and the height the mine blasts at gives its blast's reach above and below. A fuse
+    -- without that height blasts where the mine lies, as the game does.
     -- tab: mine mine zone
     -- tab: template the mine's projectile template
     local function _apply_mine_template(mine, template)
@@ -311,6 +366,8 @@ return function(env)
         mine.arm_time = _positive(has_fuse and rawget(fuse, "arm_time"), DEFAULT_MINE_ARM_TIME)
         mine.duration = _positive(has_fuse and rawget(fuse, "fuse_time"), DEFAULT_MINE_FUSE_TIME)
         mine.reach_radius = mine.ring_radius > mine.fill_radius and mine.ring_radius or mine.fill_radius
+        _set_blast_reach(mine, mine.ring_radius,
+            has_fuse and _finite(rawget(fuse, "explosion_z_offset"), 0) or DEFAULT_MINE_BLAST_HEIGHT)
     end
 
     --- Starts a mine's fuse; armed, flashing until the blast and drawn a little past it.
@@ -513,6 +570,7 @@ return function(env)
         strike.fill_radius = radius
         strike.reach_radius = radius
         strike.grow = true
+        _set_blast_reach(strike, radius, 0)
 
         if type(unbox) == "function" then
             local x, y, z = _vector3_components(unbox(box))
@@ -601,7 +659,10 @@ return function(env)
     -- Dust Vortices
     -- ----------------------------------------------------------------------------
 
-    --- Starts following a Dust Vortex with the radii its extension and template hold.
+    --- Starts following a Dust Vortex with the radii and the height its extension and template hold.
+    -- The game pulls in and grabs a player whose feet lie from half the vortex's height below it to
+    -- its height above it, so the vortex reaches a player while it lies up to half its height above
+    -- their feet and up to its height below them.
     -- param: unit vortex unit
     -- tab: extension vortex extension
     -- number: now gameplay time
@@ -611,6 +672,7 @@ return function(env)
         local template = rawget(extension, "_vortex_template")
 
         local slow_radius = type(template) == "table" and rawget(template, "movement_speed_debuff_radius") or nil
+        local height = _positive(rawget(extension, "_vortex_height"), DEFAULT_VORTEX_HEIGHT)
 
         vortex.unit = unit
         vortex.extension = extension
@@ -618,6 +680,8 @@ return function(env)
         vortex.ring_radius = _positive(rawget(extension, "_outer_radius"), DEFAULT_VORTEX_PULL_RADIUS)
         vortex.faint_ring_radius = _positive(slow_radius, DEFAULT_VORTEX_SLOW_RADIUS)
         vortex.reach_radius = vortex.faint_ring_radius
+        vortex.reach_above = height * 0.5
+        vortex.reach_below = height
 
         if vortex.ring_radius > vortex.reach_radius then
             vortex.reach_radius = vortex.ring_radius
@@ -631,7 +695,11 @@ return function(env)
 
     --- Follows every Dust Vortex; where it is and whether it grabs, pulls and slows yet or still.
     -- A vortex is active once its startup has passed and until it dissipates, and drawn faint while
-    -- it is not. Its place is the one its effects follow, as the game uses it for its radii.
+    -- it is not. Its place is the one its effects follow, which the game measures the grab, the pull
+    -- and the start of the slow from. The game keeps a slow only while the player stays within the
+    -- slow radius of the vortex unit itself, which that place trails by up to about 5 m while the
+    -- vortex is active. Once it dissipates, that place stays where it is while the unit may walk on
+    -- to the end of its path, so a slow may last farther past it.
     -- number: now gameplay time
     -- bool: shown whether the Dust Vortex option is on
     local function _scan_vortices(now, shown)
@@ -754,33 +822,21 @@ return function(env)
         barrel.z = position.z
         barrel.ring_radius = _barrel_radius(kind)
         barrel.reach_radius = barrel.ring_radius
+        _set_blast_reach(barrel, barrel.ring_radius, 0)
         _list_zone(barrel, now)
     end
 
-    --- Returns the blast zone option of a barrel kind, `off` while the kind's marker is switched off.
-    -- string: marker_kind barrel marker kind
-    -- string: setting_id the kind's blast zone setting id
-    -- treturn: ?string option value
-    local function _barrel_outline_mode(marker_kind, setting_id)
-        if not _kind_enabled(marker_kind) then
-            return BARREL_OUTLINE_OFF
-        end
-
-        return mod:get(setting_id)
-    end
-
-    --- Follows every barrel; its content, its fuse and whether its blast outline is drawn.
+    --- Follows every barrel; its content, its fuse and whether its blast outline is wanted.
     -- A barrel is followed once its content holds a blast. Its fuse runs while it is triggered or
     -- exploding; the host's own timer says how long, and a client counts the game's fuse time from
-    -- its first sight of it. A broken barrel has no fuse and no outline any more. The outline is
-    -- drawn while the fuse runs, around every barrel that can still blast, or never, by the blast
-    -- zone option of the barrel's kind. While only tagged items are shown, an untagged barrel's
-    -- outline is not drawn, as its marker is not.
+    -- its first sight of it. A broken barrel has no fuse and no outline any more. The blast zone
+    -- option of the barrel's kind wants the outline while the fuse runs, around every barrel that
+    -- can still blast, or never; it is drawn while the barrel's marker was on the radar in the
+    -- last target collection as well, see `_sync_hazard_barrel_outlines`.
     -- number: now gameplay time
     -- ?string: explosive_mode blast zone option of the explosive barrels
     -- ?string: fire_mode blast zone option of the fire barrels
-    -- bool: only_tagged whether only tagged items are shown
-    local function _scan_barrels(now, explosive_mode, fire_mode, only_tagged)
+    local function _scan_barrels(now, explosive_mode, fire_mode)
         local system = _safe_extension_system(HAZARD_PROP_SYSTEM_NAME)
         local map_getter = system and system.unit_to_extension_map
 
@@ -823,6 +879,7 @@ return function(env)
 
             if state == "broken" then
                 barrel.flash_end_t = false
+                barrel.wanted = false
                 barrel.visible = false
                 _unlist_zone(barrel, now)
             else
@@ -854,14 +911,11 @@ return function(env)
                     mode = fire_mode
                 end
 
-                local shown = barrel.listed and mode ~= BARREL_OUTLINE_OFF
+                local wanted = barrel.listed and mode ~= BARREL_OUTLINE_OFF
                     and (mode == BARREL_OUTLINE_ALWAYS or barrel.flash_end_t ~= false)
 
-                if shown and only_tagged then
-                    shown = _marked_by_player_slot_for_unit(unit) ~= nil
-                end
-
-                barrel.visible = shown
+                barrel.wanted = wanted
+                barrel.visible = wanted and barrel.on_radar == _radar_collection
             end
         end
 
@@ -882,8 +936,10 @@ return function(env)
 
     --- Removes the zones that left in this scan from the list and counts the visible ones.
     -- The others keep their order. A strike or a vortex not seen in this scan has left; every
-    -- other zone leaves when its own scan unlisted it.
-    local function _finish_pass()
+    -- other zone leaves when its own scan unlisted it. In debug mode a strike's end also writes
+    -- when its warning showed and when its bolt landed.
+    -- number: now gameplay time
+    local function _finish_pass(now)
         local zones = _zones
         local pass = _pass
         local kept = 0
@@ -903,7 +959,13 @@ return function(env)
                 end
 
                 if _debug_logs_on() then
-                    mod:info(string_format("[Radar] hazard zone gone | id=%d kind=%s", zone.id, KIND_NAMES[kind]))
+                    if kind == KIND_STRIKE then
+                        mod:info(string_format("[Radar] hazard zone gone | id=%d kind=strike t=%.2f show=%.2f end=%.2f",
+                            zone.id, now, zone.show_t, zone.end_t))
+                    else
+                        mod:info(string_format("[Radar] hazard zone gone | id=%d kind=%s t=%.2f", zone.id,
+                            KIND_NAMES[kind], now))
+                    end
                 end
             end
 
@@ -930,8 +992,7 @@ return function(env)
     -- and the vortices on every scan, since they move or end within a second. A strike or a vortex
     -- whose option is off is not read and so leaves; a mine whose option is off is still followed,
     -- hidden, so it shows at once when the option is switched on. The barrels are always read, with
-    -- their marker and blast zone options, since their markers flash by their fuse whatever the
-    -- blast zone options are.
+    -- their blast zone options, since their markers flash by their fuse whatever those options are.
     -- number: now gameplay time
     -- bool: full whether the droppable tick is due
     local function _scan(now, full)
@@ -943,16 +1004,12 @@ return function(env)
 
         if full then
             _scan_mines(now, mines_shown)
-            local get_show_only_tagged_items = mod.get_show_only_tagged_items
-
-            _scan_barrels(now, _barrel_outline_mode(EXPLOSIVE_BARREL_MARKER_KIND, EXPLOSIVE_BLAST_SETTING_ID),
-                _barrel_outline_mode(FIRE_BARREL_MARKER_KIND, FIRE_BLAST_SETTING_ID),
-                get_show_only_tagged_items ~= nil and get_show_only_tagged_items(mod) == true)
+            _scan_barrels(now, mod:get(EXPLOSIVE_BLAST_SETTING_ID), mod:get(FIRE_BLAST_SETTING_ID))
         end
 
         _scan_strikes(now, storm_shown)
         _scan_vortices(now, vortex_shown)
-        _finish_pass()
+        _finish_pass(now)
     end
 
     --- Reads the game's hazard zones; called on every radar scan.
@@ -993,6 +1050,56 @@ return function(env)
         local fuse_end_t = barrel and barrel.flash_end_t
 
         return fuse_end_t or nil
+    end
+
+    --- Shows a barrel's wanted blast outline only while its marker is on the radar; after each target collection.
+    -- Tracking hands over the targets that survived the radar range, the marker filters and the
+    -- marker limit. Each barrel among them is marked with this collection's number, and every
+    -- listed barrel zone is visible while its outline is wanted and it carries that number, so its
+    -- outline comes and goes with its marker between droppable ticks too. Creates nothing.
+    -- tab: targets radar targets of the collection
+    -- int: count number of those targets drawn, the first ones
+    function _sync_hazard_barrel_outlines(targets, count)
+        if _barrel_count <= 0 then
+            return
+        end
+
+        local collection = _radar_collection + 1
+        local barrel_by_unit = _barrel_by_unit
+
+        _radar_collection = collection
+
+        for i = 1, count do
+            local target = targets[i]
+            local kind = target.kind
+
+            if kind == EXPLOSIVE_BARREL_MARKER_KIND or kind == FIRE_BARREL_MARKER_KIND then
+                local barrel = barrel_by_unit[target.unit]
+
+                if barrel ~= nil then
+                    barrel.on_radar = collection
+                end
+            end
+        end
+
+        local zones = _zones
+        local visible_count = _visible_count
+
+        for k = 1, _zone_count do
+            local zone = zones[k]
+            local kind = zone.kind
+
+            if kind == KIND_EXPLOSIVE_BARREL or kind == KIND_FIRE_BARREL then
+                local visible = zone.wanted and zone.on_radar == collection
+
+                if visible ~= zone.visible then
+                    zone.visible = visible
+                    visible_count = visible and visible_count + 1 or visible_count - 1
+                end
+            end
+        end
+
+        _visible_count = visible_count
     end
 
     --- Returns the time the hazard zones and the barrel fuses are timed in, for the patch renderer.

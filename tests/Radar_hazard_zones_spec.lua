@@ -17,7 +17,8 @@ local FIRE_BARREL = 5
 
 -- The mine template the tests use; every value differs from the game's, so a value that is read
 -- shows apart from the module's fallback.
-local TWINS_FUSE = { proximity_radius = 2.5, arm_time = 4, fuse_time = 1.5, explosion_template = { radius = 3.5 } }
+local TWINS_FUSE = { proximity_radius = 2.5, arm_time = 4, fuse_time = 1.5, explosion_z_offset = 0.75,
+    explosion_template = { radius = 3.5 } }
 
 -- The radar the layer draws on.
 local CENTER_X = 400
@@ -122,8 +123,7 @@ local function new_harness(options)
     options = options or {}
 
     local settings = options.settings or {}
-    local calls = { system = 0, game_mode = 0, game_mode_name = 0, require = 0, has_extension = 0, position = 0,
-        kind_enabled = 0, tag = 0 }
+    local calls = { system = 0, game_mode = 0, game_mode_name = 0, require = 0, has_extension = 0, position = 0 }
     local harness = {
         settings = settings,
         calls = calls,
@@ -133,7 +133,7 @@ local function new_harness(options)
         vortices = {},
         props = {},
         events = {},
-        markers_off = {},
+        off_radar = {},
         game_mode_name = options.game_mode_name,
         prop_settings = options.prop_settings == nil and {
             explosion_settings = { explosion_template = { radius = 6.5 } },
@@ -150,10 +150,6 @@ local function new_harness(options)
 
     function mod:info(message)
         harness.lines[#harness.lines + 1] = message
-    end
-
-    function mod:get_show_only_tagged_items()
-        return settings.show_only_tagged_items == true
     end
 
     function mod:hook_safe(class_name, method_name, callback)
@@ -249,19 +245,6 @@ local function new_harness(options)
         return unit.explosion_node
     end
 
-    env._kind_enabled = function(kind)
-        calls.kind_enabled = calls.kind_enabled + 1
-        assert(kind == "hazard_explosive_barrel" or kind == "hazard_fire_barrel", "another marker kind was asked for")
-
-        return harness.markers_off[kind] ~= true
-    end
-
-    env._marked_by_player_slot_for_unit = function(unit)
-        calls.tag = calls.tag + 1
-
-        return unit.tagged_by
-    end
-
     assert(loadfile(MODULE_PATH))()(env)
 
     harness.env = env
@@ -331,6 +314,7 @@ local function new_harness(options)
             _vfx_pos = box(x, y, z),
             _inner_radius = 3.2,
             _outer_radius = 8.4,
+            _vortex_height = 12.4,
             _vortex_template = { movement_speed_debuff_radius = 14.6 },
             _dissipate_t = 100,
             _startup_t = starting and 7 or nil,
@@ -351,13 +335,48 @@ local function new_harness(options)
         return unit, extension
     end
 
+    -- The lists tracking's stand-in hands over, reused so that a resting scan creates nothing.
+    local radar_targets = { { unit = {}, kind = "ammo_small" } }
+    local barrel_targets = {}
+
     --- Runs one radar scan; a droppable tick unless `droppable` is false.
-    function harness.scan(t, droppable)
+    -- Tracking's stand-in then hands over its targets, one of another kind first and then the
+    -- marker of every barrel with a blast content a test did not take off the radar, of the kind
+    -- the content gives. With `no_radar` no collection is ever handed over, and a scan with
+    -- `collected` false hands none over.
+    function harness.scan(t, droppable, collected)
         if t then
             harness.clock.t = t
         end
 
         env._scan_hazard_zones(droppable ~= false)
+
+        if options.no_radar or collected == false then
+            return
+        end
+
+        local count = 1
+
+        for unit, extension in pairs(harness.props) do
+            local content = extension._content
+            local kind = content == "explosion" and "hazard_explosive_barrel" or content == "fire" and "hazard_fire_barrel"
+                or nil
+
+            if kind ~= nil and not harness.off_radar[unit] then
+                local target = barrel_targets[unit]
+
+                if target == nil then
+                    target = { unit = unit }
+                    barrel_targets[unit] = target
+                end
+
+                target.kind = kind
+                count = count + 1
+                radar_targets[count] = target
+            end
+        end
+
+        env._sync_hazard_barrel_outlines(radar_targets, count)
     end
 
     --- The zones the layer is handed, as a list, or nil.
@@ -493,6 +512,8 @@ test("one safe hook on the projectile effects records the Twins' mines and nothi
     assert_equal(3.5, zone.ring_radius, "the blast radius is the outline")
     assert_equal(0, zone.faint_ring_radius, "a faint outline")
     assert_equal(3.5, zone.reach_radius, "the reach")
+    assert_equal(3.75, zone.reach_above, "the blast's reach above the feet, from the height it goes off at")
+    assert_equal(5.25, zone.reach_below, "the blast's reach below the feet, from the height it goes off at")
     assert_equal(-math.huge, zone.show_t, "shown from its impact")
     assert_equal(math.huge, zone.end_t, "an end before its fuse")
     assert_equal(5, zone.faint_until_t, "faint until its arming time has passed")
@@ -781,6 +802,8 @@ test("a vortex has the radii of its extension, is followed on every scan and is 
     assert_equal(8.4, zone.ring_radius, "the pull radius is the outline")
     assert_equal(14.6, zone.faint_ring_radius, "the slow radius is the faint outline")
     assert_equal(14.6, zone.reach_radius, "the reach")
+    assert_equal(6.2, zone.reach_above, "how far above the feet it pulls in, half its height")
+    assert_equal(12.4, zone.reach_below, "how far below the feet it pulls in, its height")
     assert_equal(20, zone.x, "x")
     assert_equal(30, zone.y, "y")
     assert_equal(4, zone.z, "z")
@@ -814,6 +837,8 @@ test("a vortex has the radii of its extension, is followed on every scan and is 
     assert_equal(3, renewed.fill_radius, "the game's grab radius without one in the extension")
     assert_equal(8, renewed.ring_radius, "the game's pull radius without one in the extension")
     assert_equal(14, renewed.faint_ring_radius, "the game's slow radius without a template")
+    assert_equal(6.5, renewed.reach_above, "half the game's height without one in the extension")
+    assert_equal(13, renewed.reach_below, "the game's height without one in the extension")
 
     harness.vortices[unit] = nil
     harness.scan(1.3, false)
@@ -833,6 +858,32 @@ test("the vortex option off drops the vortices, and one without a place is not d
     harness.scan(1.1, false)
     assert_equal(1, #harness.listed(), "the vortex was not followed")
     assert_nil(harness.zones(), "a vortex without a place drawn")
+end)
+
+test("a vortex without a usable height pulls in as far up and down as the game's", function()
+    local harness = new_harness()
+    local heights = { 0 / 0, math.huge, -math.huge, -5, 0, "20" }
+    local units = {}
+
+    for i, height in ipairs(heights) do
+        local unit, extension = harness.add_vortex(i * 2, 0, 0)
+
+        extension._vortex_height = height
+        units[unit] = tostring(height)
+    end
+
+    harness.scan(1, false)
+
+    local listed = harness.listed()
+
+    assert_equal(#heights, #listed, "the vortices followed")
+
+    for _, zone in ipairs(listed) do
+        local name = "a height of " .. units[zone.unit]
+
+        assert_equal(6.5, zone.reach_above, name .. ": the reach above the feet")
+        assert_equal(13, zone.reach_below, name .. ": the reach below the feet")
+    end
 end)
 
 -- ------------------------------------------------------------------------------------------
@@ -908,10 +959,10 @@ test("a barrel with a blast has the game's radius, and the setting says when its
     assert_equal(5, zone_of(fallback.zones(), FIRE_BARREL).ring_radius, "the fire radius without settings")
 end)
 
-test("a barrel's outline follows its kind's option and its marker, and only a tagged one shows while only tagged items do", function()
+test("a barrel's outline follows its kind's option and is drawn only while its marker is on the radar", function()
     local harness = new_harness({ settings = { explosive_barrel_blast_zone = "always" } })
     local explosive = harness.add_barrel("explosion", 0, 0, 0)
-    local _, fire_extension = harness.add_barrel("fire", 8, 0, 0)
+    local fire, fire_extension = harness.add_barrel("fire", 8, 0, 0)
 
     -- Each kind has its own option; the fire barrels keep the default, drawn while triggered.
     harness.scan(1)
@@ -925,41 +976,65 @@ test("a barrel's outline follows its kind's option and its marker, and only a ta
     harness.scan(1.25)
     assert_equal(true, fire_zone.visible, "the fire barrel's outline once triggered")
 
-    -- A marker switched off takes its outline with it, whatever the kind's option says; the other
-    -- kind keeps its own.
-    harness.markers_off.hazard_explosive_barrel = true
+    -- A barrel whose marker the last target collection left out, beyond the radar range, past the
+    -- marker limit, switched off or untagged while only tagged items show, has no outline. It
+    -- comes and goes with its marker between droppable ticks too, and the other barrel keeps its own.
+    harness.off_radar[explosive] = true
+    harness.scan(1.3, false)
+    assert_equal(false, explosive_zone.visible, "the outline of a barrel whose marker is off the radar")
+    assert_equal(true, fire_zone.visible, "the other barrel's outline")
+    assert_true(harness.zones() ~= nil, "zones handed over with one outline drawn")
+    harness.off_radar[explosive] = nil
+    harness.scan(1.35, false)
+    assert_equal(true, explosive_zone.visible, "the outline once the marker is back on the radar")
+
+    -- Only a barrel marker puts its barrel on the radar, and a barrel marker the module does not
+    -- follow changes nothing.
+    harness.env._sync_hazard_barrel_outlines({ { unit = explosive, kind = "ammo_small" },
+        { unit = {}, kind = "hazard_fire_barrel" } }, 2)
+    assert_equal(false, explosive_zone.visible, "the outline of a barrel only another kind's target holds")
+    assert_equal(false, fire_zone.visible, "the outline of a barrel left out of the collection")
+    assert_nil(harness.zones(), "zones handed over with no barrel on the radar")
+    harness.env._sync_hazard_barrel_outlines({ { unit = explosive, kind = "hazard_explosive_barrel" } }, 1)
+    assert_equal(true, explosive_zone.visible, "the outline of a barrel whose marker heads the list")
+    assert_equal(1, visible_count(harness.zones()), "outlines drawn with the first target's barrel")
+
+    -- Once no outline is drawn, the layer is handed no zone, and it is handed them again with a marker.
+    harness.off_radar[explosive] = true
+    harness.off_radar[fire] = true
+    harness.scan(1.4, false)
+    assert_nil(harness.zones(), "zones handed over with every barrel marker off the radar")
+    harness.off_radar[fire] = nil
+    harness.scan(1.45, false)
+    assert_equal(1, visible_count(harness.zones()), "outlines drawn with one marker back")
     harness.scan(1.5)
-    assert_equal(false, explosive_zone.visible, "the outline of a barrel whose marker is off")
-    assert_equal(true, fire_zone.visible, "the fire barrel's outline with the other marker off")
+    assert_equal(1, visible_count(harness.zones()), "outlines drawn after a droppable tick")
+
+    -- A marker on the radar draws no outline its option does not want, and the droppable scan
+    -- already hides it before the next collection.
+    harness.off_radar[explosive] = nil
+    harness.scan(1.6)
+    assert_equal(true, explosive_zone.visible, "the outline with both markers on the radar")
+    harness.settings.explosive_barrel_blast_zone = "off"
+    harness.scan(1.75, true, false)
+    assert_equal(false, explosive_zone.visible, "the outline of a barrel whose option is off, before a collection")
+    harness.scan(1.8)
+    assert_equal(false, explosive_zone.visible, "the outline of a barrel whose option is off")
     assert_nil(harness.env._hazard_barrel_fuse_end_t(explosive), "the fuse of a barrel at rest")
 
-    harness.markers_off.hazard_explosive_barrel = nil
-    harness.markers_off.hazard_fire_barrel = true
-    harness.scan(1.75)
-    assert_equal(true, explosive_zone.visible, "the outline once the marker is on again")
-    assert_equal(false, fire_zone.visible, "the outline of a fire barrel whose marker is off")
+    -- Before any collection is handed over, no outline is drawn, however much its option wants it.
+    local fresh = new_harness({ settings = { explosive_barrel_blast_zone = "always" }, no_radar = true })
 
-    -- While only tagged items are shown, only a tagged barrel's outline is drawn, as its marker is.
-    harness.markers_off.hazard_fire_barrel = nil
-    harness.settings.show_only_tagged_items = true
-    harness.scan(2)
-    assert_equal(false, explosive_zone.visible, "the outline of an untagged barrel while only tagged items show")
-    assert_equal(false, fire_zone.visible, "the outline of an untagged fire barrel while only tagged items show")
-    explosive.tagged_by = 2
-    harness.scan(2.25)
-    assert_equal(true, explosive_zone.visible, "the outline of a tagged barrel while only tagged items show")
+    fresh.add_barrel("explosion", 0, 0, 0)
+    fresh.scan(1)
+    assert_equal(false, zone_of(fresh.listed(), EXPLOSIVE_BARREL).visible, "an outline before any collection")
+    assert_nil(fresh.zones(), "zones handed over before any collection")
 
-    -- The tag is asked only for a barrel whose outline would be drawn, and the markers once a tick.
-    local tags = harness.calls.tag
-    local kinds = harness.calls.kind_enabled
+    -- Without a barrel, a collection costs nothing and changes nothing.
+    local empty = new_harness()
 
-    fire_extension._current_state = "idle"
-    harness.settings.fire_barrel_blast_zone = "off"
-    harness.scan(2.5)
-    assert_equal(tags + 1, harness.calls.tag, "tags asked for one outlined barrel")
-    assert_equal(kinds + 2, harness.calls.kind_enabled, "marker options asked on a droppable tick")
-    harness.scan(2.55, false)
-    assert_equal(kinds + 2, harness.calls.kind_enabled, "marker options asked between droppable ticks")
+    empty.env._sync_hazard_barrel_outlines({ { unit = {}, kind = "hazard_explosive_barrel" } }, 1)
+    assert_nil(empty.zones(), "zones handed over without a barrel")
 end)
 
 test("a barrel's fuse runs by the host's own timer, and on a client from its first sight", function()
@@ -1011,6 +1086,75 @@ end)
 -- ------------------------------------------------------------------------------------------
 -- Life of the module
 -- ------------------------------------------------------------------------------------------
+
+test("a blast reaches a player's feet within its radius and 1 m more, from where it goes off", function()
+    local harness = new_harness({ game_mode_name = "expedition",
+        settings = { explosive_barrel_blast_zone = "always", fire_barrel_blast_zone = "always" } })
+
+    -- The test template's mine goes off 0.75 m above where it lies, so its blast reaches that much
+    -- less far above a player's feet and that much farther below them. A fuse without that height
+    -- goes off where the mine lies, a negative height is applied as the game applies it, one that is
+    -- not a finite number counts as none, and a mine without a readable fuse has the game's values of
+    -- 1.13.4, a 3 m blast half a metre up.
+    local mine = harness.add_projectile({ position = { x = 1, y = 0, z = 0 } })
+    local level = harness.add_projectile({ position = { x = 2, y = 0, z = 0 },
+        fuse = { proximity_radius = 2, explosion_template = { radius = 3 } } })
+    local sunk = harness.add_projectile({ position = { x = 2, y = 1, z = 0 },
+        fuse = { proximity_radius = 2, explosion_z_offset = -0.25, explosion_template = { radius = 3 } } })
+    local undefined = harness.add_projectile({ position = { x = 2, y = 2, z = 0 },
+        fuse = { proximity_radius = 2, explosion_z_offset = 0 / 0, explosion_template = { radius = 3 } } })
+    local endless = harness.add_projectile({ position = { x = 2, y = 3, z = 0 },
+        fuse = { proximity_radius = 2, explosion_z_offset = math.huge, explosion_template = { radius = 3 } } })
+    local bottomless = harness.add_projectile({ position = { x = 2, y = 4, z = 0 },
+        fuse = { proximity_radius = 2, explosion_z_offset = -math.huge, explosion_template = { radius = 3 } } })
+    local bare = harness.add_projectile({ position = { x = 3, y = 0, z = 0 }, fuse = "none" })
+    local entries = harness.add_event(6)
+
+    harness.clock.t = 1
+
+    for _, projectile in ipairs({ mine, level, sunk, undefined, endless, bottomless, bare }) do
+        harness.effect(projectile, "impact")
+    end
+
+    entries[1] = harness.strike(-3, 4, 2, 1, 2.5)
+    harness.add_barrel("explosion", 0, 5, 0)
+    harness.add_barrel("fire", 0, -5, 0)
+    harness.scan(1)
+
+    local listed = harness.listed()
+
+    local function reach_of(zone, name)
+        assert_true(zone ~= nil, name .. " was not listed")
+
+        return { zone.reach_above, zone.reach_below }
+    end
+
+    local function mine_of(projectile)
+        for _, zone in ipairs(listed) do
+            if zone.unit == projectile.unit then
+                return zone
+            end
+        end
+    end
+
+    local expected = {
+        { reach_of(mine_of(mine), "the mine"), 3.75, 5.25, "the mine going off above where it lies" },
+        { reach_of(mine_of(level), "the level mine"), 4, 4, "a mine going off where it lies" },
+        { reach_of(mine_of(sunk), "the sunk mine"), 4.25, 3.75, "a mine going off below where it lies" },
+        { reach_of(mine_of(undefined), "the mine without a number"), 4, 4, "a mine whose height is not a number" },
+        { reach_of(mine_of(endless), "the endless mine"), 4, 4, "a mine whose height is endless" },
+        { reach_of(mine_of(bottomless), "the bottomless mine"), 4, 4, "a mine whose height is endless downwards" },
+        { reach_of(mine_of(bare), "the bare mine"), 3.5, 4.5, "a mine without a readable fuse" },
+        { reach_of(zone_of(listed, STRIKE), "the strike"), 7, 7, "a strike" },
+        { reach_of(zone_of(listed, EXPLOSIVE_BARREL), "the explosive barrel"), 7.5, 7.5, "an explosive barrel" },
+        { reach_of(zone_of(listed, FIRE_BARREL), "the fire barrel"), 6.5, 6.5, "a fire barrel" },
+    }
+
+    for _, entry in ipairs(expected) do
+        assert_equal(entry[2], entry[1][1], entry[4] .. ": the reach above the feet")
+        assert_equal(entry[3], entry[1][2], entry[4] .. ": the reach below the feet")
+    end
+end)
 
 test("zones keep the order they appeared in, and a resting scan creates nothing", function()
     local harness = new_harness({ game_mode_name = "expedition", settings = { explosive_barrel_blast_zone = "always", fire_barrel_blast_zone = "always" } })
@@ -1134,6 +1278,9 @@ test("debug logs write each new zone, each end, a mine's effects and a barrel's 
     harness.effect(mine, "fuse")
     entries[1] = harness.strike(0, 0, 0, 1, 2.5)
     barrel_extension._current_state = "triggered"
+
+    local vortex = harness.add_vortex(5, 5, 0)
+
     harness.scan(1)
     assert_equal(1, harness.lines_with("[Radar] hazard zone | id=1 kind=mine x=1.0 y=2.0 z=0.0 fill=2.5 ring=3.5"),
         "the mine's line")
@@ -1143,9 +1290,14 @@ test("debug logs write each new zone, each end, a mine's effects and a barrel's 
     assert_equal(1, harness.lines_with("[Radar] hazard zone barrel triggered | id=2 left=3.00"), "the trigger line")
     assert_equal(1, harness.lines_with("kind=strike"), "the strike's line")
 
+    -- A strike's end says when its warning showed and when its bolt landed, and a vortex's end when
+    -- it left.
     entries[1] = nil
+    harness.vortices[vortex] = nil
     harness.scan(1.1, false)
-    assert_equal(1, harness.lines_with("[Radar] hazard zone gone | id=3 kind=strike"), "the strike's end")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone gone | id=3 kind=strike t=1.10 show=1.00 end=3.50"),
+        "the strike's end")
+    assert_equal(1, harness.lines_with("[Radar] hazard zone gone | id=4 kind=vortex t=1.10"), "the vortex's end")
 end)
 
 -- ------------------------------------------------------------------------------------------
@@ -1172,7 +1324,9 @@ local OUTLINE_LAYER = Z + 4
 local ICON_LAYER = Z + 5
 local OUTLINE_ALPHA = 120
 
---- A zone as the module hands it to the layer.
+--- A zone as the module hands it to the layer; a blast reaches its radius and 1 m more above and
+-- below a player's feet, as the module gives it, a mine's from half a metre above where it lies,
+-- and a vortex pulls in from half its 13 m height below it to its height above it, unless set.
 local function fake_zone(kind, fields)
     local zone = {
         kind = kind,
@@ -1197,6 +1351,18 @@ local function fake_zone(kind, fields)
     end
 
     zone.reach_radius = math.max(zone.fill_radius, zone.ring_radius, zone.faint_ring_radius)
+
+    if zone.reach_above == nil then
+        if kind == VORTEX then
+            zone.reach_above, zone.reach_below = 6.5, 13
+        else
+            local radius = kind == STRIKE and zone.fill_radius or zone.ring_radius
+            local height = kind == MINE and 0.5 or 0
+
+            zone.reach_above = radius + 1 - height
+            zone.reach_below = radius + 1 + height
+        end
+    end
 
     return zone
 end
@@ -1715,6 +1881,35 @@ test("an outline that cannot reach the radar is not clipped, beside one of the s
     assert_equal(slow_only, harness.clip_calls, "triangles of an outline that cannot reach the radar clipped")
 end)
 
+test("a barrel's outline is drawn only while the barrel lies within the radar range, at any range in the overview", function()
+    for _, style in ipairs({ "circle", "square", "auspex" }) do
+        local harness = new_renderer({ settings = { debug_mode = true } })
+        local player = { x = 0, y = 0, z = 0 }
+
+        -- At 10 m a barrel 10.6 m away, inside a square's corner, reaches well into the radar with
+        -- its 6 m outline, but its marker is left out there, so its outline is not drawn. A mine as
+        -- far away still reaches in.
+        harness.zones = { fake_zone(EXPLOSIVE_BARREL, { x = 7.5, y = 7.5, ring_radius = 6 }) }
+        assert_equal(0, #harness.draw(1, player, 10, style), style .. ": the outline of a barrel beyond the range")
+        assert_true(harness.lines[#harness.lines]:find(" zones=0", 1, true) ~= nil, style .. ": a barrel beyond the range counted")
+
+        -- On the range itself the marker stands at the barrel's place, as does the outline.
+        harness.zones[1].x, harness.zones[1].y = 10, 0
+        assert_true(#harness.draw(2, player, 10, style) > 0, style .. ": the outline of a barrel on the range")
+        harness.zones[1].x, harness.zones[1].y = 7, 7
+        assert_true(#harness.draw(3, player, 10, style) > 0, style .. ": the outline of a barrel within the range")
+
+        -- The centered overview keeps every barrel's marker at any range, so its outline too.
+        harness.overview = true
+        harness.zones[1].x, harness.zones[1].y = 7.5, 7.5
+        assert_true(#harness.draw(4, player, 10, style) > 0, style .. ": the outline of a barrel beyond the range in the overview")
+        harness.overview = false
+
+        harness.zones = { fake_zone(MINE, { x = 7.5, y = 7.5, fill_radius = 3, ring_radius = 3 }) }
+        assert_true(#harness.draw(5, player, 10, style) > 0, style .. ": a mine beyond the range reaching in")
+    end
+end)
+
 test("a disc or an outline smaller than a pixel is left out", function()
     local harness = new_renderer()
     local player = { x = 0, y = 0, z = 0 }
@@ -1729,34 +1924,92 @@ test("a disc or an outline smaller than a pixel is left out", function()
     assert_true(#harness.draw(2, player, 1000) > 0, "an outline of a little more than a pixel")
 end)
 
-test("a zone follows the floor rules of the patches", function()
-    local harness = new_renderer()
+test("a blast or a vortex is drawn in full while it can reach the player's feet, past the floor ranges too", function()
     local player = { x = 0, y = 0, z = 10 }
-    local mine = COLORS.radar_hazard_twin_mine
+    local kinds = {
+        -- A strike reaches 5 m out, so 6 m above and below the feet. Its fill has grown a quarter of
+        -- the way and more in every frame drawn.
+        { "a strike", fake_zone(STRIKE, { x = 1, y = 1, fill_radius = 5, grow = true, duration = 4, end_t = 4 }),
+            COLORS.radar_hazard_voltaic_storm, true, 6, 6 },
+        -- A mine reaches 3 m out from half a metre above where it lies.
+        { "a mine", fake_zone(MINE, { x = 1, y = 1, fill_radius = 2, ring_radius = 3 }),
+            COLORS.radar_hazard_twin_mine, true, 3.5, 4.5 },
+        -- An explosive barrel's outline reaches 6 m out, a fire barrel's 5 m.
+        { "an explosive barrel", fake_zone(EXPLOSIVE_BARREL, { x = 1, y = 1, ring_radius = 6 }),
+            MARKER_COLORS.hazard_explosive_barrel, false, 7, 7 },
+        { "a fire barrel", fake_zone(FIRE_BARREL, { x = 1, y = 1, ring_radius = 5 }),
+            MARKER_COLORS.hazard_fire_barrel, false, 6, 6 },
+        -- A vortex pulls in feet from half its 13 m height below it to its height above it, so it
+        -- reaches the player while it lies up to 6.5 m above their feet and up to 13 m below them.
+        -- The game leaves out feet exactly 13 m above it; Radar draws that edge in full, as it does
+        -- a blast's.
+        { "a vortex", fake_zone(VORTEX, { x = 1, y = 1, fill_radius = 3, ring_radius = 8, faint_ring_radius = 14 }),
+            COLORS.radar_hazard_dust_vortex, true, 6.5, 13 },
+    }
 
-    harness.zones = { fake_zone(MINE, { x = 1, y = 1, z = 12, fill_radius = 2 }) }
-    assert_true(#triangles_of(harness.draw(1, player, 25), look(mine, true, false)) > 0, "full within 2.5 m")
+    for _, entry in ipairs(kinds) do
+        local name, zone, color, filled, above, below = entry[1], entry[2], entry[3], entry[4], entry[5], entry[6]
+        -- Floor ranges wider than every reach, so the faint look shows past it.
+        local harness = new_renderer({ settings = { navmesh_range_above = 15, navmesh_range_below = 15 } })
 
-    harness.zones[1].z = 14
-    assert_true(#triangles_of(harness.draw(1, player, 25), look(mine, true, true)) > 0, "faint on the floor above")
+        -- Its fill, or a barrel's outline, in the full look or the faint one.
+        local function drawn_look(t)
+            local emitted = harness.draw(t, player, 25)
 
-    harness.zones[1].z = 6
-    assert_true(#triangles_of(harness.draw(1, player, 25), look(mine, true, true)) > 0, "faint on the floor below")
+            if #triangles_of(emitted, look(color, filled, false)) > 0 then
+                return "full"
+            elseif #triangles_of(emitted, look(color, filled, true)) > 0 then
+                return "faint"
+            end
 
-    harness.zones[1].z = 2
-    assert_equal(0, #harness.draw(1, player, 25), "a zone beyond the floor range below")
+            return #emitted > 0 and "other" or "none"
+        end
 
-    harness.zones[1].z = 20
-    assert_equal(0, #harness.draw(1, player, 25), "a zone beyond the floor range above")
+        harness.zones = { zone }
 
-    harness.settings.navmesh_range_above = 12
-    assert_true(#harness.draw(1, player, 25) > 0, "a zone within a wider floor range")
+        for _, step in ipairs({
+            { above, "full", "at the reach above the feet" },
+            { above + 0.1, "faint", "past the reach above the feet" },
+            { -below, "full", "at the reach below the feet" },
+            { -below - 0.1, "faint", "past the reach below the feet" },
+            { 2.6, "full", "on the floor above, within the reach" },
+            { -2.6, "full", "on the floor below, within the reach" },
+        }) do
+            zone.z = player.z + step[1]
+            assert_equal(step[2], drawn_look(1), name .. " " .. step[3])
+        end
 
-    harness.settings.navmesh_range_above = nil
-    harness.overview = true
-    assert_true(#harness.draw(1, player, 25) > 0, "a zone within the overview's floor range")
-    harness.zones[1].z = 50
-    assert_equal(0, #harness.draw(1, player, 25), "a zone beyond the overview's floor range")
+        -- Floor ranges shorter than the reach leave the zone in full where it reaches, and out
+        -- beyond both.
+        harness.settings.navmesh_range_above = 2
+        harness.settings.navmesh_range_below = 2
+        zone.z = player.z + above
+        assert_equal("full", drawn_look(2), name .. " within the reach above, beyond the floor range")
+        zone.z = player.z - below
+        assert_equal("full", drawn_look(2), name .. " within the reach below, beyond the floor range")
+        zone.z = player.z + above + 0.1
+        assert_equal("none", drawn_look(2), name .. " beyond the reach and the floor range above")
+        zone.z = player.z - below - 0.1
+        assert_equal("none", drawn_look(2), name .. " beyond the reach and the floor range below")
+
+        -- The centered overview draws it faint farther up or down, within its 30 m, and not beyond.
+        harness.overview = true
+        zone.z = player.z + 20
+        assert_equal("faint", drawn_look(3), name .. " far above in the overview")
+        zone.z = player.z + above
+        assert_equal("full", drawn_look(3), name .. " within the reach in the overview")
+        zone.z = player.z + 30.1
+        assert_equal("none", drawn_look(3), name .. " beyond the overview's 30 m above")
+        zone.z = player.z - 30.1
+        assert_equal("none", drawn_look(3), name .. " beyond the overview's 30 m below")
+    end
+
+    -- A blast smaller than the current floor band is faint where it cannot reach, inside the band too.
+    local small = new_renderer()
+
+    small.zones = { fake_zone(MINE, { x = 1, y = 1, z = 12, fill_radius = 1, ring_radius = 1 }) }
+    assert_true(#triangles_of(small.draw(1, player, 25), look(COLORS.radar_hazard_twin_mine, true, true)) > 0,
+        "a small blast out of its reach within the current floor band")
 end)
 
 test("a zone draws nothing while hidden, before its start or after its end", function()
@@ -1854,10 +2107,11 @@ test("a strike's fill grows from its centre over a faint disc of its full size",
         "the strike's icon")
     assert_true(same_color(harness.textures[1].color, color), "the strike's icon")
 
-    -- On another floor both discs are faint.
-    harness.zones[1].z = 5
+    -- Out of its blast's reach, more than 6 m above the feet, both discs are faint.
+    harness.zones[1].z = 6.5
     emitted = harness.draw(11.25, player, range)
-    assert_equal(0, #triangles_of(emitted, look(color, true, false)), "a full disc on another floor")
+    assert_equal(0, #triangles_of(emitted, look(color, true, false)), "a full disc out of the blast's reach")
+    assert_true(#triangles_of(emitted, look(color, true, true)) > 0, "the faint discs out of the blast's reach")
 end)
 
 test("a vortex fills its grab zone, shades and outlines its pull zone and outlines its slow zone faint", function()
@@ -1912,11 +2166,12 @@ test("zone icons sit on the zone's centre above the hazard layer in its colour, 
     local player = { x = 0, y = 0, z = 0 }
     local mine = COLORS.radar_hazard_twin_mine
 
-    harness.zones = { fake_zone(MINE, { x = 5, y = 5, fill_radius = 2 }) }
+    -- At 2 m a pixel is 2 cm, so the zone, 200 pixels wide, leaves its icon the size it is given.
+    harness.zones = { fake_zone(MINE, { x = 0.5, y = 0.5, fill_radius = 2 }) }
 
-    local emitted = harness.draw(1, player, 25)
+    local emitted = harness.draw(1, player, 2)
     local icon = harness.textures[1]
-    local cx, cy = harness.project(5, 5, player, 25)
+    local cx, cy = harness.project(0.5, 0.5, player, 2)
 
     assert_equal(1, #harness.textures, "icons of one zone")
     assert_equal(32, icon.width, "the icon's size at an icon scale of 1")
@@ -1938,12 +2193,12 @@ test("zone icons sit on the zone's centre above the hazard layer in its colour, 
     assert_equal(0, #harness.outlines, "the outline of an icon without opacity")
     harness.colors.radar_hazard_twin_mine = mine
 
-    harness.draw(1, player, 25, "circle", 1.5)
+    harness.draw(1, player, 2, "circle", 1.5)
     assert_equal(48, harness.textures[1].width, "the icon's size at an icon scale of 1.5")
-    harness.draw(1, player, 25, "circle", 10)
+    harness.draw(1, player, 2, "circle", 10)
     assert_equal(96, harness.textures[1].width, "the largest icon")
-    harness.draw(1, player, 25, "circle", 0.1)
-    assert_equal(16, harness.textures[1].width, "the smallest icon")
+    harness.draw(1, player, 2, "circle", 0.1)
+    assert_equal(12, harness.textures[1].width, "the smallest icon")
 
     -- A zone whose centre lies outside the radar draws its part inside and no icon.
     harness.zones = { fake_zone(MINE, { x = 26, y = 0, fill_radius = 2, ring_radius = 3 }) }
@@ -2001,9 +2256,12 @@ test("a zone icon sits on a dark outline of eight copies of itself one pixel off
     assert_true(same_color(harness.textures[1].color, on_rgb(mine, FLASH_RGB)), "the icon in its flash")
     assert_true(same_color(harness.outlines[1].color, { outline_alpha(mine[1]), 0, 0, 0 }), "the outline in a flash")
 
-    -- An icon scaled with the radar is outlined at its own size, one pixel off still.
+    -- An icon scaled with the radar is outlined at its own size, one pixel off still; at 5 m the
+    -- mine is wide enough for it.
     harness.zones[1].flash_end_t = false
-    harness.draw(1, player, 25, "circle", 1.5)
+    harness.zones[1].x, harness.zones[1].y = 1, 1
+    harness.draw(1, player, 5, "circle", 1.5)
+    assert_equal(48, harness.textures[1].width, "a scaled icon")
     assert_equal(48, harness.outlines[1].width, "an outline copy of a scaled icon")
     assert_true(math.abs(harness.outlines[1].x - harness.textures[1].x) <= 1, "an outline copy's offset when scaled")
 
@@ -2011,6 +2269,50 @@ test("a zone icon sits on a dark outline of eight copies of itself one pixel off
     harness.zones = { fake_zone(EXPLOSIVE_BARREL, { x = 5, y = 5, ring_radius = 3 }) }
     harness.draw(1, player, 25)
     assert_equal(0, #harness.outlines, "the outline of a zone without an icon")
+end)
+
+test("a zone icon spans no more than three fifths of its zone's width, and no less than 12 px", function()
+    local harness = new_renderer()
+    local player = { x = 0, y = 0, z = 0 }
+
+    -- The icon drawn on a zone at a range, with its dark outline at its size, on the zone's centre.
+    local function icon_on(zone, range, icon_scale)
+        harness.zones = { zone }
+        harness.draw(1, player, range, "circle", icon_scale)
+        assert_equal(1, #harness.textures, "icons of one zone")
+
+        local icon = harness.textures[1]
+        local cx, cy = harness.project(zone.x, zone.y, player, range)
+
+        assert_equal(icon.width, icon.height, "the icon's height")
+        assert_equal(icon.width, harness.outlines[1].width, "the outline's size")
+        assert_equal(math.floor(CENTER_X + cx - icon.width * 0.5 + 0.5), icon.x, "the icon's left edge")
+        assert_equal(math.floor(CENTER_Y + cy - icon.width * 0.5 + 0.5), icon.y, "the icon's top edge")
+
+        return icon.width
+    end
+
+    -- A strike's 5 m disc is 40 pixels wide at 25 m, so its icon 24 pixels; 25 pixels at 40 m and
+    -- 20 at 50 m, so 15 and 12; at 100 m the icon keeps its smallest size.
+    local strike = fake_zone(STRIKE, { x = 1, y = 1, fill_radius = 5, grow = true, duration = 2.5, end_t = 2 })
+
+    assert_equal(24, icon_on(strike, 25), "a strike's icon at 25 m")
+    assert_equal(17, icon_on(strike, 36), "a strike's icon at 36 m, 16.7 pixels rounded")
+    assert_equal(15, icon_on(strike, 40), "a strike's icon at 40 m")
+    assert_equal(12, icon_on(strike, 50), "a strike's icon at 50 m")
+    assert_equal(12, icon_on(strike, 100), "a strike's icon at 100 m")
+
+    -- A mine's icon follows its 3 m outline, not its 2 m trigger zone.
+    assert_equal(14, icon_on(fake_zone(MINE, { x = 1, y = 1, fill_radius = 2, ring_radius = 3 }), 25),
+        "a mine's icon at 25 m")
+
+    -- A vortex's icon follows its 8 m pull outline, not its faint slow outline, and up close it
+    -- keeps the size the icon scale gives.
+    local vortex = fake_zone(VORTEX, { x = 1, y = 1, fill_radius = 3, ring_radius = 8, faint_ring_radius = 14 })
+
+    assert_equal(19, icon_on(vortex, 50), "a vortex's icon at 50 m")
+    assert_equal(32, icon_on(vortex, 10), "a vortex's icon at 10 m")
+    assert_equal(64, icon_on(vortex, 10, 2), "a vortex's icon at 10 m and an icon scale of 2")
 end)
 
 test("faint fills come first, then full fills, faint outlines and full outlines, each in zone order", function()

@@ -14,7 +14,8 @@
 -- `_kind_enabled`, the range predicates and distance helpers, and most of the radar `mod`
 -- API. Relies on the registries from `Radar_enemy_definitions.lua`, the runtime helpers,
 -- and at call time on the feature modules installed after it (players, pickups, mission
--- objectives, expeditions, events, Pox Gas and hazard patches), whose scans and resets it drives.
+-- objectives, expeditions, events, Pox Gas, liquid areas, hazard patches, hazard zones and
+-- electric floors), whose scans and resets it drives.
 -- module: Radar_tracking
 -- author: LucLeto
 return function(env)
@@ -2079,10 +2080,12 @@ return function(env)
     -- a Cyber Mastiff pins or the mastiff pinning it. An enemy whose category shows threat
     -- awareness also takes its `threat_state` from the last threat pass. The unclustered list is
     -- kept for highlights; Tech-Remnants are then clustered, the list sorted and cut to the marker
-    -- limit. Last, each target left gets the share of its opacity its category's elevation fade
+    -- limit. Each target left then gets the share of its opacity its category's elevation fade
     -- keeps, `elevation_alpha`, nil for all of it, and an enemy the threat pass has not seen yet
     -- reads its threat state at once, so a new enemy shows its frame right away and one the marker
-    -- limit cuts is never read. Without a usable Radar player the list is empty.
+    -- limit cuts is never read. Last, the targets left are handed to
+    -- `_sync_hazard_barrel_outlines`, so a barrel's blast outline is drawn only while its marker
+    -- is among them. Without a usable Radar player the list is empty.
     -- treturn: tab radar targets
     local function _collect_radar_targets()
         local radar_player = _radar_player()
@@ -2516,6 +2519,8 @@ return function(env)
                 target.threat_state = threat_state
             end
         end
+
+        _sync_hazard_barrel_outlines(targets, was_capped and max_markers or target_total)
 
         mod._last_radar_unclustered_marker_count = unclustered_total
         mod._last_radar_candidate_marker_count = target_total

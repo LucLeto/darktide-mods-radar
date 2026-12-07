@@ -2483,6 +2483,7 @@ do
         'rawget(extension, "_vfx_pos")',
         'rawget(extension, "_inner_radius")',
         'rawget(extension, "_outer_radius")',
+        'rawget(extension, "_vortex_height")',
         'rawget(template, "movement_speed_debuff_radius")',
         'rawget(extension, "_current_state")',
         'rawget(extension, "_content")',
@@ -2496,6 +2497,7 @@ do
         .. "    local DEFAULT_MINE_ARM_TIME = 3" .. LF .. "    local DEFAULT_MINE_FUSE_TIME = 1" .. LF
         .. "    local DEFAULT_STRIKE_RADIUS = 5" .. LF .. "    local DEFAULT_VORTEX_GRAB_RADIUS = 3" .. LF
         .. "    local DEFAULT_VORTEX_PULL_RADIUS = 8" .. LF .. "    local DEFAULT_VORTEX_SLOW_RADIUS = 14" .. LF
+        .. "    local DEFAULT_VORTEX_HEIGHT = 13" .. LF
         .. "    local DEFAULT_EXPLOSIVE_BARREL_RADIUS = 6" .. LF .. "    local DEFAULT_FIRE_BARREL_RADIUS = 5" .. LF,
         1, true) ~= nil and zones_source:find("    local BARREL_FUSE_TIME = 3" .. LF, 1, true) ~= nil
         and hazard_renderer_source:find("local BARREL_FUSE_TIME = 3" .. LF, 1, true) ~= nil,
@@ -2622,18 +2624,18 @@ do
 
     check(localization.hazard_barrel_blast_outline == nil, "the barrel blast outline still has texts in the Hazards group")
 
-    -- The blast zone hangs off each barrel marker, whose option takes the outline with it; an outline
-    -- follows the tagged-items filter as the marker does.
+    -- The blast zone hangs off each barrel marker, and tracking hands every target collection to the
+    -- zone module, so an outline follows its marker onto and off the radar.
     check(data_source:find('_barrel_dropdown("show_explosive_barrels", "explosive_barrel_blast_zone"),', 1, true) ~= nil
         and data_source:find('_barrel_dropdown("show_fire_barrels", "fire_barrel_blast_zone"),', 1, true) ~= nil
         and data_source:find("hazard_barrel_blast_outline", 1, true) == nil,
         "the blast zones do not hang off the barrel markers")
     check(zones_source:find('    local EXPLOSIVE_BLAST_SETTING_ID = "explosive_barrel_blast_zone"' .. LF, 1, true) ~= nil
         and zones_source:find('    local FIRE_BLAST_SETTING_ID = "fire_barrel_blast_zone"' .. LF, 1, true) ~= nil
-        and zones_source:find("        if not _kind_enabled(marker_kind) then" .. LF, 1, true) ~= nil
-        and zones_source:find("                    shown = _marked_by_player_slot_for_unit(unit) ~= nil" .. LF, 1, true)
-            ~= nil,
-        "a barrel's outline does not follow its marker's option and the tagged-items filter")
+        and zones_source:find("    function _sync_hazard_barrel_outlines(targets, count)" .. LF, 1, true) ~= nil
+        and tracking_source:find("        _sync_hazard_barrel_outlines(targets, was_capped and max_markers or target_total)"
+            .. LF, 1, true) ~= nil,
+        "a barrel's outline does not follow its marker onto and off the radar")
 
     for _, language in ipairs(LOCALIZATION_LANGUAGES) do
         check((localization.show_hazard_twin_mines_tooltip[language] or ""):find(

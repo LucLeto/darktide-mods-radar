@@ -23,15 +23,22 @@
 -- marker's radius icon does. A fill takes half its colour's opacity and an outline all of it. A
 -- mine is filled up to its blast outline, since its blast hurts in full that far, and a vortex's
 -- grab zone runs on to its pull outline in a lighter band, so its zones read apart without a gap
--- between them. A zone follows the same floor rules as the patches, and is faint on every
--- floor while it is not dangerous yet; a mine before it arms, a vortex while it starts up or dies
--- down. A strike's fill grows from its centre as the bolt nears, over a faint disc of its full
--- size. The zones of a mine, a strike and a vortex carry the same warning icon in their middle, in
--- the zone's colour over eight dark copies of itself one pixel off in each direction, which outline
--- it so it reads on its zone, above the frame and below the markers. While a mine's or a barrel's
--- fuse runs, its outline and its icon flash in the yellow the Pox Gas indicator blinks with. A
--- barrel's outline takes the colour of its marker, which flashes with it through
--- `flash_marker_visual`. The zones and the fuses are timed in gameplay time, which the layer asks
+-- between them. A zone is drawn in full while it may reach the player, a blast, a mine's, a
+-- strike's or a barrel's, while it may hit them, and a vortex while it may pull them in, from as
+-- far above the player's feet as its `reach_above` to as far below them as its `reach_below`,
+-- beyond the floor ranges too. Farther up or down it is drawn in the faint look within the floor
+-- ranges and not at all beyond them. A zone is faint on every floor while it is not dangerous;
+-- a mine before it arms, a vortex while it starts up or dies down. A strike's fill grows from its
+-- centre as the bolt nears, over a faint disc of its full size. The zones of a mine, a strike and a
+-- vortex carry the same warning icon in their middle, in the zone's colour over eight dark copies of
+-- itself one pixel off in each direction, which outline it so it reads on its zone, above the frame
+-- and below the markers. The icon spans no more than three fifths of its zone's width, down to a
+-- smallest size, so a zone zoomed out still shows around it and a strike's fill is seen growing.
+-- While a mine's or a barrel's fuse runs, its outline and its icon flash in the yellow the Pox Gas
+-- indicator blinks with. A barrel's outline takes the colour of its marker, which flashes with it
+-- through `flash_marker_visual`, and goes with that marker; it is drawn only while the barrel lies
+-- within the radar range, which drops the marker beyond it, and at any range in the centered
+-- overview, which keeps it. The zones and the fuses are timed in gameplay time, which the layer asks
 -- `mod:get_hazard_time` for; the time the HUD draws with is the game's main clock, which runs
 -- since the game started and must not be compared with them.
 --
@@ -151,10 +158,12 @@ local ZONE_SEGMENT_LENGTH = 8
 local ZONE_SEGMENT_COUNTS = { 12, 16, 24, 32, 48 }
 --- A disc or an outline with a smaller radius in UI pixels is left out.
 local ZONE_MIN_RADIUS = 1
---- Size of a zone's icon in UI pixels at an icon scale of 1, and the limits of its scaled size.
+--- Size of a zone's icon in UI pixels at an icon scale of 1, the limits of its size, and the
+-- largest share of its zone's width it spans; the zone's fill or outline, whichever is wider.
 local ZONE_ICON_SIZE = 32
-local ZONE_ICON_MIN_SIZE = 16
+local ZONE_ICON_MIN_SIZE = 12
 local ZONE_ICON_MAX_SIZE = 96
+local ZONE_ICON_SHARE = 0.6
 --- Layers the zone icons' dark outlines are drawn above the hazard layer's own, above the frame and
 -- below the markers; each icon is drawn one layer above its outline.
 local ZONE_ICON_LAYER_OFFSET = 4
@@ -194,8 +203,8 @@ local _zone_frame_colors = {
     false, false, false, false, false, false, false, false, false, false,
     false, false, false, false, false, false, false, false, false, false,
 }
---- Per zone of the running draw; its look (0 not drawn, 1 the current floor, 2 another floor),
--- its centre in radar pixels and whether its flash shows. Entries past the zone count are stale.
+--- Per zone of the running draw; its look (0 not drawn, 1 the full look, 2 the faint one), its
+-- centre in radar pixels and whether its flash shows. Entries past the zone count are stale.
 local _zone_looks = {}
 local _zone_xs = {}
 local _zone_ys = {}
@@ -211,6 +220,7 @@ local _basis = {
     down_y = 0,
     scale = 0,
     reach = 0,
+    range = 0,
     range_above = 0,
     range_below = 0,
 }
@@ -270,16 +280,18 @@ local function _clamp_range(value, fallback)
     return value
 end
 
---- Returns how far above and below the player patches are drawn; the floor ranges of the map geometry.
+--- Returns how far above and below the player patches are drawn, and whether the overview is open.
+-- The floor ranges are those of the map geometry, and 30 m each in the centered overview.
 -- treturn: number range above in metres
 -- treturn: number range below in metres
+-- treturn: bool whether the centered overview is open
 local function _configured_ranges()
     if mod:is_overview_mode_active() then
-        return OVERVIEW_RANGE, OVERVIEW_RANGE
+        return OVERVIEW_RANGE, OVERVIEW_RANGE, true
     end
 
     return _clamp_range(mod:get("navmesh_range_above"), DEFAULT_RANGE_ABOVE),
-        _clamp_range(mod:get("navmesh_range_below"), DEFAULT_RANGE_BELOW)
+        _clamp_range(mod:get("navmesh_range_below"), DEFAULT_RANGE_BELOW), false
 end
 
 --- Returns the engine colour of a family's look in the running draw, made on first use.
@@ -616,18 +628,24 @@ local function _draw_zone_icon(ui_renderer, widget_color, faint, flash, x, y, z,
 end
 
 --- Draws the hazard zones for one frame; run by `_draw_patches` inside its `pcall`.
--- A zone that is not visible, outside its time, beyond the floor ranges or out of the radar's
--- reach is left out. The others are drawn in five passes; the faint fills, the full fills, the
--- faint outlines, the full outlines and then the icons, each pass in the order the zones appeared.
+-- A zone that is not visible, outside its time or out of the radar's reach is left out, and so
+-- is one beyond the floor ranges that cannot reach the player there, and a barrel's outline whose
+-- centre lies beyond the radar range, where its marker is left out; the centered overview keeps
+-- barrels at any range. A zone within its `reach_above` above the player's feet and its
+-- `reach_below` below them is drawn in full, the others in the faint look. They are drawn in five
+-- passes; the faint fills, the full fills, the faint outlines, the full outlines and then the
+-- icons, each pass in the order the zones appeared.
 -- A fill whose kind reaches its outline runs up to it, in the fill's colour or through a lighter
 -- band, the fill, the band and the outline tessellated with one circle so they meet without a
--- seam. While a zone's flash shows, its outline and its icon take the flash colour.
+-- seam. While a zone's flash shows, its outline and its icon take the flash colour. An icon
+-- takes the size the icon scale gives, but spans no more than `ZONE_ICON_SHARE` of its zone's
+-- width and no less than `ZONE_ICON_MIN_SIZE`.
 -- tab: ui_renderer active UI renderer
 -- tab: gui GUI to draw into
 -- int: layer GUI draw layer
 -- number: t the time the zones are timed in, from `mod:get_hazard_time`
 -- tab: basis the frame's projection values; `origin_x`, `origin_y`, `origin_z`, `right_x`,
---   `right_y`, `down_x`, `down_y`, `scale`, `reach`, `range_above` and `range_below`
+--   `right_y`, `down_x`, `down_y`, `scale`, `reach`, `range`, `range_above` and `range_below`
 -- bool: is_circle whether the radar is a circle
 -- number: limit radar radius or half side in UI pixels
 -- number: ui_scale UI scale of the screen positions
@@ -645,8 +663,8 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
     local right_x, right_y, down_x, down_y = basis.right_x, basis.right_y, basis.down_x, basis.down_y
     local scale = basis.scale
     local reach = basis.reach
+    local marker_range_sq = basis.range * basis.range
     local range_above, range_below = basis.range_above, basis.range_below
-    local current_half = CURRENT_FLOOR_HALF_DZ
     local looks, xs, ys, flashes = _zone_looks, _zone_xs, _zone_ys, _zone_flashes
     local limit_sq = limit * limit
     local half_ring = ZONE_RING_WIDTH * 0.5
@@ -663,16 +681,19 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
 
         if zone.visible and t >= zone.show_t and t < zone.end_t then
             local dz = zone.z - origin_z
+            local reached = dz <= zone.reach_above and dz >= -zone.reach_below
 
-            if dz <= range_above and dz >= -range_below then
+            if reached or dz <= range_above and dz >= -range_below then
                 local dx = zone.x - origin_x
                 local dy = zone.y - origin_y
+                local distance_sq = dx * dx + dy * dy
                 local max_distance = reach + zone.reach_radius
 
-                if dx * dx + dy * dy <= max_distance * max_distance then
+                if distance_sq <= max_distance * max_distance
+                    and (distance_sq <= marker_range_sq or not ZONE_MARKER_KINDS[zone.kind]) then
                     local flash_end_t = zone.flash_end_t
 
-                    look = (dz > current_half or dz < -current_half) and 2 or 1
+                    look = reached and 1 or 2
                     xs[k] = dx * right_x + dy * right_y
                     ys[k] = dx * down_x + dy * down_y
                     flashes[k] = flash_end_t ~= false and _flash_shown(flash_end_t - t, zone.duration)
@@ -780,6 +801,7 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
         icon_size = ZONE_ICON_MAX_SIZE
     end
 
+    local icon_per_metre = scale * 2 * ZONE_ICON_SHARE
     local render_settings = ui_renderer.render_settings
 
     if render_settings then
@@ -797,8 +819,23 @@ local function _draw_zones(ui_renderer, gui, layer, t, basis, is_circle, limit, 
                 or not is_circle and cx <= limit and cx >= -limit and cy <= limit and cy >= -limit
 
             if inside and not ZONE_MARKER_KINDS[kind] then
+                local zone_radius = zone.fill_radius
+                local ring_radius = zone.ring_radius
+
+                if ring_radius > zone_radius then
+                    zone_radius = ring_radius
+                end
+
+                local size = math_floor(zone_radius * icon_per_metre + 0.5)
+
+                if size > icon_size then
+                    size = icon_size
+                elseif size < ZONE_ICON_MIN_SIZE then
+                    size = ZONE_ICON_MIN_SIZE
+                end
+
                 _draw_zone_icon(ui_renderer, _zone_widget_color(kind), look == 2 or t < zone.faint_until_t,
-                    flashes[k], center_x + cx, center_y + cy, z + ZONE_ICON_LAYER_OFFSET, icon_size)
+                    flashes[k], center_x + cx, center_y + cy, z + ZONE_ICON_LAYER_OFFSET, size)
             end
         end
     end
@@ -882,7 +919,7 @@ local function _draw_patches(ui_renderer, t, player_pos, rotation, center_x, cen
     end
 
     local is_circle = radar_style == "circle"
-    local range_above, range_below = _configured_ranges()
+    local range_above, range_below, overview = _configured_ranges()
     local reach_sq = is_circle and range * range or range * range * 2
     local render_settings = ui_renderer.render_settings
     local layer = (render_settings and render_settings.start_layer or 0) + (tonumber(z) or 0)
@@ -1003,6 +1040,7 @@ local function _draw_patches(ui_renderer, t, player_pos, rotation, center_x, cen
         basis.down_y = down_y
         basis.scale = radar_scale
         basis.reach = is_circle and range or range * SQRT_2
+        basis.range = overview and math_huge or range
         basis.range_above = range_above
         basis.range_below = range_below
         zone_triangles, drawn_hazard_zones = _draw_zones(ui_renderer, gui, layer, hazard_t, basis, is_circle, limit,
