@@ -1848,7 +1848,7 @@ do
         end
     end
 
-    for _, kind in ipairs({ "enemy_renegade_grenadier", "enemy_cultist_grenadier" }) do
+    for _, kind in ipairs({ "enemy_renegade_grenadier", "enemy_cultist_grenadier", "enemy_chaos_poxwalker_spewer" }) do
         local definition = env.ENEMY_RADAR_DEFINITION_BY_KIND[kind] or {}
 
         check(definition.icon ~= nil and data_source:find("    " .. tostring(definition.setting_id) .. " = {" .. LF
@@ -1860,6 +1860,73 @@ do
         check((env.ENEMY_RADAR_DEFINITION_BY_KIND[kind] or {}).icon
             == "content/ui/materials/icons/throwables/hud/small/party_grenade",
             kind .. ": does not draw the grenade icon of the game's team panel")
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
+-- The Poxwalker Spewer, a Specialist with a setting and a colour of its own, ranked and faded like the Poxburster.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local SPEWER_KIND = "enemy_chaos_poxwalker_spewer"
+    local SPEWER_SETTING_ID = "show_enemy_chaos_poxwalker_spewer"
+    local POXBURSTER_KIND = "enemy_chaos_poxwalker_bomber"
+    local SPEWER_NAME_KEY = "loc_breed_display_name_poxwalker_spewer"
+    local spewer = env.ENEMY_RADAR_DEFINITION_BY_KIND[SPEWER_KIND] or {}
+    local poxburster = env.ENEMY_RADAR_DEFINITION_BY_KIND[POXBURSTER_KIND] or {}
+    local spewer_kind = env._classify_enemy_from_breed("chaos_poxwalker_spewer")
+
+    check(spewer_kind == SPEWER_KIND, "the Poxwalker Spewer's breed is classified as " .. tostring(spewer_kind))
+    check(spewer.category == "special" and spewer.setting_id == SPEWER_SETTING_ID
+        and env.KIND_TO_SETTING[SPEWER_KIND] == SPEWER_SETTING_ID,
+        "the Poxwalker Spewer is not a Specialist with a setting of its own")
+    check(spewer.icon == "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle"
+        and spewer.background_icon ~= nil and spewer.background_icon == poxburster.background_icon
+        and spewer.icon_size == poxburster.icon_size and spewer.background_size == poxburster.background_size
+        and spewer.bracket_size == poxburster.bracket_size,
+        "the Poxwalker Spewer is not the Nurgle emblem on a Specialist's background at the Poxburster's size")
+    check(mod:get_target_selection_priority(SPEWER_KIND) == mod:get_target_selection_priority(POXBURSTER_KIND)
+        and mod:get_target_render_layer(SPEWER_KIND) == mod:get_target_render_layer(POXBURSTER_KIND)
+        and mod:get_elevation_fade_setting(SPEWER_KIND) == "elevation_fade_enemy_special",
+        "the Poxwalker Spewer is not ranked, layered and faded like the Poxburster")
+
+    -- Every Specialist setting reaches it, and only its own dropdown hides it.
+    local specialist_settings = {
+        show_enemy_special_threat = true,
+        show_enemy_special_facing = true,
+        show_enemy_special_vertical_arrows = true,
+        enemy_special_icon_scale = 150,
+        [SPEWER_SETTING_ID] = "off",
+    }
+    local saved = {}
+
+    for setting_id, value in pairs(specialist_settings) do
+        saved[setting_id] = settings_store[setting_id]
+        settings_store[setting_id] = value
+    end
+
+    check(mod:show_enemy_threat(SPEWER_KIND) and mod:show_enemy_facing(SPEWER_KIND)
+        and mod:show_enemy_vertical_arrows(SPEWER_KIND)
+        and mod:get_enemy_category_scale_factor(SPEWER_KIND) == 1.5,
+        "the Poxwalker Spewer does not follow the Specialist settings")
+    check(mod:get_enemy_marker_mode(SPEWER_KIND) == "off" and mod:get_enemy_marker_mode(POXBURSTER_KIND) ~= "off",
+        "the Poxwalker Spewer does not follow its own dropdown alone")
+
+    for setting_id in pairs(specialist_settings) do
+        settings_store[setting_id] = saved[setting_id]
+    end
+
+    -- The label and tooltip name it as the game does; the colour title has a text of its own in every language.
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local label = (localization[SPEWER_SETTING_ID] or {})[language]
+        local tooltip = (localization[SPEWER_SETTING_ID .. "_tooltip"] or {})[language]
+        local color_title = (localization.enemy_poxwalker_spewer_color or {})[language]
+
+        check(label == SPEWER_NAME_KEY and type(tooltip) == "string"
+            and tooltip:find(SPEWER_NAME_KEY, 1, true) ~= nil,
+            SPEWER_SETTING_ID .. " (" .. language .. "): does not name the Spewer as the game does")
+        check(type(color_title) == "string" and color_title ~= "" and color_title ~= "enemy_poxwalker_spewer",
+            "enemy_poxwalker_spewer_color (" .. language .. "): has no text")
     end
 end
 

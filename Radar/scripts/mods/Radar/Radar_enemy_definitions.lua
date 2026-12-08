@@ -454,6 +454,8 @@ return function(env)
     local ENEMY_RADAR_DEFAULT_ARMORED_HOUND_COLOR = RadarColorSettings.default_color("enemy_armored_hound_marker")
     local ENEMY_RADAR_DEFAULT_RENEGADE_FLAMER_COLOR =
         RadarColorSettings.default_color("enemy_renegade_flamer_marker")
+    local ENEMY_RADAR_DEFAULT_POXWALKER_SPEWER_COLOR =
+        RadarColorSettings.default_color("enemy_poxwalker_spewer_marker")
 
     local ENEMY_RADAR_BACKGROUND_ICON = "content/ui/materials/hud/interactions/icons/default"
 
@@ -689,9 +691,11 @@ return function(env)
 
     --- Radar definition of every supported enemy breed, keyed by breed name.
     -- Each definition holds the category, icon, colours, sizes and visibility setting of the
-    -- breed's marker. Boss breeds are not listed here; they are classified by name. The Bombers
-    -- draw the grenade of the game's team panel, which fills its box from top to bottom, so it is
-    -- drawn smaller than the other Specialists' icons to sit inside the background disc as they do.
+    -- breed's marker. Boss breeds are not listed here; they are classified by name. The Poxwalker
+    -- Spewer is a Specialist, as the game tags it; its Havoc emblem fills about as much of its box
+    -- as the Poxburster's icon, so it takes the Poxburster's sizes. The Bombers draw the grenade of
+    -- the game's team panel, which fills its box from top to bottom, so it is drawn smaller than the
+    -- other Specialists' icons to sit inside the background disc as they do.
     ENEMY_RADAR_DEFINITIONS_BY_BREED = {
         renegade_grenadier = _enemy_radar_def(
             "special",
@@ -819,6 +823,18 @@ return function(env)
             ENEMY_RADAR_DEFAULT_TOX_COLOR,
             ENEMY_RADAR_DEFAULT_COLOR,
             "show_enemy_chaos_poxwalker_bomber",
+            {
+                icon_size = 12,
+                background_size = 36,
+                bracket_size = 15,
+            }
+        ),
+        chaos_poxwalker_spewer = _enemy_radar_def(
+            "special",
+            "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle",
+            ENEMY_RADAR_DEFAULT_POXWALKER_SPEWER_COLOR,
+            ENEMY_RADAR_DEFAULT_COLOR,
+            "show_enemy_chaos_poxwalker_spewer",
             {
                 icon_size = 12,
                 background_size = 36,

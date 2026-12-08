@@ -343,6 +343,29 @@ check(not shows("show_crates", "artwork", "crate_unknown_icon_marker_color")
 check(shows("show_enemy_chaos_armored_hound", "marked_icon", "enemy_armored_hound_marker_color")
     and shows("show_enemy_chaos_armored_hound", "icon_only", "enemy_armored_hound_marker_color"),
     "the armoured hound colour is hidden while the hound is shown")
+check(shows("show_enemy_chaos_poxwalker_spewer", "marked_icon", "enemy_poxwalker_spewer_marker_color")
+    and shows("show_enemy_chaos_poxwalker_spewer", "icon_only", "enemy_poxwalker_spewer_marker_color"),
+    "the Poxwalker Spewer colour is hidden while the Spewer is shown")
+
+-- The Poxwalker Spewer follows the Poxburster among the Specialists, shown as an icon by default,
+-- in a colour of its own that starts as the Tox colour.
+do
+    local specialists = (widget_by_id.enemy_specials_group or {}).sub_widgets or {}
+    local follows_poxburster = false
+
+    for i = 2, #specialists do
+        if specialists[i].setting_id == "show_enemy_chaos_poxwalker_spewer" then
+            follows_poxburster = specialists[i - 1].setting_id == "show_enemy_chaos_poxwalker_bomber"
+        end
+    end
+
+    check(parent_id("show_enemy_chaos_poxwalker_spewer") == "enemy_specials_group" and follows_poxburster
+        and (widget_by_id.show_enemy_chaos_poxwalker_spewer or {}).default_value == "icon_only",
+        "the Poxwalker Spewer is not a Specialist after the Poxburster that is shown as an icon by default")
+    check(same_color((widget_by_id.enemy_poxwalker_spewer_marker_color or {}).default_value,
+        ColorSettings.default_color("enemy_tox_marker")),
+        "the Poxwalker Spewer colour does not start as the Tox colour")
+end
 check(parent_id("enemy_horde_marker_color") == "show_enemy_horde", "the horde colour is not under the horde marker")
 check(shows("show_mission_objective_hacking", "icon_distance", "mission_objective_hacking_marker_color"),
     "the hacking terminal colour is hidden in icon and distance mode")
@@ -942,6 +965,31 @@ check(icon_option.icon_style ~= icon_style and same_color(icon_option.icon_style
     "the crate icon tint does not follow its colour setting")
 check(artwork_option.icon_style == artwork_style, "the untinted artwork icon changed with the icon colour")
 
+-- The Poxwalker Spewer's options follow its own colour, the Poxburster's the Tox colour.
+do
+    local spewer = find_widget(legacy_data.options.widgets, "show_enemy_chaos_poxwalker_spewer")
+    local poxburster = find_widget(legacy_data.options.widgets, "show_enemy_chaos_poxwalker_bomber")
+    local spewer_option = spewer and spewer.options[1] or {}
+    local poxburster_option = poxburster and poxburster.options[1] or {}
+    local poxburster_style = poxburster_option.icon_style
+
+    check(spewer_option.icon_style and same_color(spewer_option.icon_style.color,
+        ColorSettings.default_color("enemy_tox_marker")),
+        "the Poxwalker Spewer icon is not tinted with the Tox colour at first")
+
+    legacy_mod:set("enemy_poxwalker_spewer_marker_color", { 255, 9, 8, 7 }, true)
+    check(same_color((spewer_option.icon_style or {}).color, { 255, 9, 8, 7 })
+        and poxburster_option.icon_style == poxburster_style,
+        "the Poxwalker Spewer icon tint does not follow its own colour, or the Poxburster's followed it")
+
+    local spewer_style = spewer_option.icon_style
+
+    legacy_mod:set("enemy_tox_marker_color", { 255, 4, 5, 6 }, true)
+    check(same_color((poxburster_option.icon_style or {}).color, { 255, 4, 5, 6 })
+        and spewer_option.icon_style == spewer_style,
+        "the Poxburster icon tint does not follow the Tox colour, or the Poxwalker Spewer's followed it")
+end
+
 -- --------------------------------------------------------------------------------------------
 -- The runtime reads native colours and migrates old highlight and bracket settings on them.
 -- --------------------------------------------------------------------------------------------
@@ -984,6 +1032,24 @@ check(same_color(runtime_store.pickup_grenade_highlight_color, { 5, 6, 7, 8 }),
     "a customised highlight colour was overwritten by the old highlight settings")
 check(runtime_store.nearby_highlight_opacity == nil and runtime_store.nearby_highlight_use_custom_color == nil,
     "the old highlight settings were kept after migrating")
+
+-- The Poxwalker Spewer starts in the Tox colour, then follows its own colour and never the Tox colour.
+do
+    local tox_default = ColorSettings.default_by_prefix.enemy_tox_marker
+
+    check(same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_spewer"), tox_default),
+        "the Poxwalker Spewer is not drawn in the Tox colour at first")
+
+    runtime_mod:set("enemy_tox_marker_color", { 255, 1, 2, 3 }, true)
+    check(same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_bomber"), { 255, 1, 2, 3 })
+        and same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_spewer"), tox_default),
+        "a changed Tox colour does not recolour the Poxburster, or recolours the Poxwalker Spewer")
+
+    runtime_mod:set("enemy_poxwalker_spewer_marker_color", { 255, 9, 8, 7 }, true)
+    check(same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_spewer"), { 255, 9, 8, 7 })
+        and same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_bomber"), { 255, 1, 2, 3 }),
+        "a changed Poxwalker Spewer colour does not recolour the Spewer, or recolours the Poxburster")
+end
 
 if #problems > 0 then
     for i = 1, #problems do

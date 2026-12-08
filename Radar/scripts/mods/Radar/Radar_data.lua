@@ -259,6 +259,10 @@ local ENEMY_DROPDOWN_PRESENTATIONS = {
         icon = "content/ui/materials/icons/presets/preset_19",
         icon_colour = DROPDOWN_ICON_COLOUR_TOX,
     },
+    show_enemy_chaos_poxwalker_spewer = {
+        icon = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle",
+        icon_colour = RadarColorSettings.default_color("enemy_poxwalker_spewer_marker"),
+    },
     show_enemy_chaos_armored_hound = {
         icon = "content/ui/materials/icons/circumstances/hunting_grounds_01",
         icon_colour = RadarColorSettings.default_color("enemy_armored_hound_marker"),
@@ -2690,6 +2694,7 @@ return {
                                 _icon_marked_off_dropdown("show_enemy_cultist_flamer", "icon_only"),
                                 _icon_marked_off_dropdown("show_enemy_cultist_mutant", "icon_only"),
                                 _icon_marked_off_dropdown("show_enemy_chaos_poxwalker_bomber", "marked_icon"),
+                                _icon_marked_off_dropdown("show_enemy_chaos_poxwalker_spewer", "icon_only"),
                                 _icon_marked_off_dropdown("show_enemy_chaos_armored_hound", "icon_only"),
                                 _icon_marked_off_dropdown("show_enemy_chaos_hound", "icon_only"),
                                 _icon_marked_off_dropdown("show_enemy_renegade_sniper", "icon_only"),

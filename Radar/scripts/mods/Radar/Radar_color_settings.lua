@@ -349,7 +349,9 @@ _add_radar_color("show_player_coherency_annotation", "player_coherency_lost_flas
 -- The boss background colour only tints the brackets of boss markers, which draw no background.
 -- Brackets of the other enemies used the background colour at a fixed opacity of 180 before they
 -- got a colour of their own, so that is the bracket default. The boss colours serve all three
--- boss toggles, so they are `shared` and stay visible whichever boss is switched off.
+-- boss toggles, so they are `shared` and stay visible whichever boss is switched off. The
+-- Poxwalker Spewer starts in the Tox green of the Poxburster but has a colour of its own, so a
+-- changed Tox colour leaves it as it is.
 _add_default("enemy_boss_marker", _color(255, 255, 64, 64))
 _add_default("enemy_boss_background", _color(220, 255, 0, 0))
 _add_default("enemy_background_marker", _color(220, 255, 0, 0))
@@ -360,6 +362,7 @@ _add_default("enemy_tox_marker", _color(255, 0, 255, 0))
 _add_default("enemy_mutator_marker", _color(255, 150, 190, 60))
 _add_default("enemy_armored_hound_marker", _color(255, 150, 150, 150))
 _add_default("enemy_renegade_flamer_marker", _color(255, 255, 102, 0))
+_add_default("enemy_poxwalker_spewer_marker", default_by_prefix.enemy_tox_marker)
 _add_default("enemy_horde_marker", _color(220, 255, 0, 0))
 
 _add_anchor("show_enemy_boss_vertical_arrows", {
@@ -422,6 +425,12 @@ _add_anchor("show_enemy_renegade_flamer", {
     prefix = "enemy_renegade_flamer_marker",
     default = default_by_prefix.enemy_renegade_flamer_marker,
     title_prefix = "enemy_renegade_flamer_color",
+    tooltip = "enemy_marker_color_slider_tooltip",
+})
+_add_anchor("show_enemy_chaos_poxwalker_spewer", {
+    prefix = "enemy_poxwalker_spewer_marker",
+    default = default_by_prefix.enemy_poxwalker_spewer_marker,
+    title_prefix = "enemy_poxwalker_spewer_color",
     tooltip = "enemy_marker_color_slider_tooltip",
 })
 _add_anchor("show_enemy_horde", {
@@ -491,6 +500,7 @@ _add_enemy_kinds("enemy_mutator_marker", {
 })
 _add_enemy_kind("enemy_chaos_armored_hound", "enemy_armored_hound_marker")
 _add_enemy_kind("enemy_renegade_flamer", "enemy_renegade_flamer_marker")
+_add_enemy_kind("enemy_chaos_poxwalker_spewer", "enemy_poxwalker_spewer_marker")
 _add_enemy_kinds("enemy_horde_marker", {
     "enemy_chaos_lesser_mutated_poxwalker",
     "enemy_chaos_mutated_poxwalker",
