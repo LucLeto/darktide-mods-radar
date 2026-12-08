@@ -94,20 +94,33 @@ return function(env)
     --- Returns the navmesh the current Expedition section baked, in game modes that spawn their navmesh during the mission.
     -- An Expedition removes a section's navmesh and bakes the next one inside the same nav world,
     -- so the nav world alone does not show that the triangles changed. The handle is read from the
-    -- game mode's level spawner and only counts once its bake has finished.
+    -- level spawner the Expedition mechanism holds for the whole mission, the one the game mode
+    -- builds its sections with, and only counts once its bake has finished.
     -- param: nav_mesh nav mesh manager
     -- return: nil when the navmesh stays the same through the mission or the level spawner cannot be
     --   read, false while no finished section navmesh exists, else the section's nav data handle
     local function _dynamic_nav_data(nav_mesh)
-        if not nav_mesh or not nav_mesh._dynamic_mesh_spawning or not _safe_game_mode then
+        if not nav_mesh or not nav_mesh._dynamic_mesh_spawning then
             return nil
         end
 
-        local game_mode = _safe_game_mode()
-        local logic = type(game_mode) == "table" and rawget(game_mode, "_game_mode_logic") or nil
-        local spawner = type(logic) == "table" and rawget(logic, "_levels_spawner") or nil
+        local mechanism_manager = Managers and Managers.mechanism
+        local current_mechanism = mechanism_manager and mechanism_manager.current_mechanism
 
-        if type(spawner) ~= "table" then
+        if type(current_mechanism) ~= "function" then
+            return nil
+        end
+
+        local ok, mechanism = pcall(current_mechanism, mechanism_manager)
+        local levels_spawner = ok and type(mechanism) == "table" and mechanism.levels_spawner or nil
+
+        if type(levels_spawner) ~= "function" then
+            return nil
+        end
+
+        local ok_spawner, spawner = pcall(levels_spawner, mechanism)
+
+        if not ok_spawner or type(spawner) ~= "table" then
             return nil
         end
 

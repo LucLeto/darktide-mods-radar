@@ -11,9 +11,10 @@
 -- the host the mine's own damage extension then gives the exact arming and fuse times. Radii and
 -- times come from the mine's projectile template.
 --
--- A Voltaic Storm strike is an entry of an Expedition event, which every machine runs from the
--- same seed. Only the strikes the game warns of with its own decal are drawn, from the moment the
--- decal shows until the bolt lands, with the decal's radius from the event's settings.
+-- A Voltaic Storm strike is an entry of one of the Expedition's environmental modifiers, events
+-- every machine runs from the same seed. Only the strikes the game warns of with its own decal are
+-- drawn, from the moment the decal shows until the bolt lands, with the decal's radius from the
+-- event's settings.
 --
 -- A Dust Vortex is a minion whose vortex extension, on the host and on a client, keeps its
 -- position, its grab and pull radii, its height and whether it is active; its slow radius is in
@@ -229,8 +230,9 @@ return function(env)
     --- The number of the running scan, which every zone seen in it carries as `pass`.
     local _pass = 0
 
-    --- The Expedition logic the strikes are read from; nil until known, false outside an Expedition.
-    local _expedition_logic = nil
+    --- The game mode's environmental modifier handler the strikes are read from; nil until known, false
+    -- outside an Expedition.
+    local _modifiers_handler = nil
 
     --- The blast radii of an explosive and of a fire barrel, read once per mission.
     local _barrel_radii = nil
@@ -570,13 +572,13 @@ return function(env)
     -- Voltaic Storm strikes
     -- ----------------------------------------------------------------------------
 
-    --- Returns the Expedition's running events, or nil outside an Expedition.
-    -- The game mode's logic is looked up once a mission and kept.
-    -- treturn: ?tab the game's list of running events
+    --- Returns the Expedition's running environmental modifiers, or nil outside an Expedition.
+    -- The game mode's environmental modifier handler is asked for once a mission and kept.
+    -- treturn: ?tab the game's list of running environmental modifiers
     local function _expedition_events()
-        local logic = _expedition_logic
+        local handler = _modifiers_handler
 
-        if logic == nil then
+        if handler == nil then
             local game_mode_name = _safe_game_mode_name()
 
             if game_mode_name == nil then
@@ -584,25 +586,31 @@ return function(env)
             end
 
             if game_mode_name ~= "expedition" then
-                _expedition_logic = false
+                _modifiers_handler = false
 
                 return nil
             end
 
             local game_mode = _safe_game_mode()
+            local get_handler = type(game_mode) == "table" and game_mode.get_environmental_modifiers_handler or nil
 
-            logic = type(game_mode) == "table" and rawget(game_mode, "_game_mode_logic") or nil
-
-            if type(logic) ~= "table" then
+            if type(get_handler) ~= "function" then
                 return nil
             end
 
-            _expedition_logic = logic
-        elseif logic == false then
+            local ok, value = pcall(get_handler, game_mode)
+
+            if not ok or type(value) ~= "table" then
+                return nil
+            end
+
+            handler = value
+            _modifiers_handler = value
+        elseif handler == false then
             return nil
         end
 
-        local events = rawget(logic, "_active_events")
+        local events = rawget(handler, "_active_environmental_modifiers")
 
         return type(events) == "table" and events or nil
     end
@@ -1398,7 +1406,7 @@ return function(env)
     --- Clears every zone, the caches and the log state for a new mission.
     function _reset_hazard_zone_state()
         _drop_state()
-        _expedition_logic = nil
+        _modifiers_handler = nil
         _barrel_radii = nil
         _dance_rings = nil
         _next_id = 1

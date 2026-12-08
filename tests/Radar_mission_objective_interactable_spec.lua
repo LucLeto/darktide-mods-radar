@@ -4245,6 +4245,153 @@ test("none of the debug lines is written outside debug mode", function()
     assert_equal("", harness:log_text(), "a debug line was written with debug mode off")
 end)
 
+-- An Expedition as Darktide 1.14 shapes its game mode, whose own getters hand out the loot handler
+-- and the active sanctuary's section.
+local function enter_expedition(harness, game_mode)
+    harness.env._safe_game_mode_name = function()
+        return "expedition"
+    end
+    harness.env._safe_game_mode = function()
+        return game_mode
+    end
+end
+
+local function new_expedition_game_mode(options)
+    local game_mode = {
+        in_sanctuary = options.in_sanctuary == true,
+        sanctuary_section = { index = options.sanctuary_section or 1 },
+        location = options.location or 1,
+        loot_handler = options.loot_handler,
+    }
+
+    function game_mode:in_safe_zone()
+        return self.in_sanctuary
+    end
+
+    function game_mode:current_location_index()
+        return self.location
+    end
+
+    function game_mode:get_active_safe_zone_section()
+        return self.sanctuary_section
+    end
+
+    function game_mode:get_loot_handler()
+        return self.loot_handler
+    end
+
+    return game_mode
+end
+
+test("a dropped Tech-Remnant pile's amount comes from the game mode's loot handler", function()
+    local harness = new_harness()
+    local pile = { name = "dropped_pile" }
+    local meta = {}
+
+    enter_expedition(harness, new_expedition_game_mode({
+        loot_handler = { _dropped_loot_by_pickup_unit = { [pile] = 137.6 } },
+    }))
+    harness.env._apply_expedition_loot_meta("material_expeditions_loot_player_drop", meta,
+        "expedition_loot_player_drop", pile)
+    assert_equal(138, meta.remnant_value, "the amount the game keeps for the pile, rounded")
+    assert_equal(true, meta.is_player_drop, "a player's drop")
+
+    -- No getter, a failing one, one that hands out no table and a pile the handler does not list give
+    -- no amount.
+    for _, game_mode in ipairs({
+        { _game_mode_logic = { _loot_handler = { _dropped_loot_by_pickup_unit = { [pile] = 50 } } } },
+        {
+            get_loot_handler = function()
+                error("no loot handler")
+            end,
+        },
+        new_expedition_game_mode({ loot_handler = { _dropped_loot_by_pickup_unit = {} } }),
+        new_expedition_game_mode({ loot_handler = "not a handler" }),
+    }) do
+        local unknown = {}
+
+        enter_expedition(harness, game_mode)
+        harness.env._apply_expedition_loot_meta("material_expeditions_loot_player_drop", unknown,
+            "expedition_loot_player_drop", pile)
+        assert_nil(unknown.remnant_value, "an amount the game mode does not hand out")
+        assert_equal(true, unknown.is_player_drop, "still a player's drop")
+    end
+end)
+
+test("inside a sanctuary its section is the active one, not the location loading behind it", function()
+    local harness = new_harness()
+    local game_mode = new_expedition_game_mode({ in_sanctuary = true, sanctuary_section = 2, location = 3 })
+    local sanctuary_item = { data = { expedition_section_index = 2 } }
+    local next_item = { data = { expedition_section_index = 3 } }
+    local valid = harness.env._is_valid_expedition_item_for_current_section
+
+    harness.env.Unit = {
+        has_data = function(unit, field_name)
+            return unit.data[field_name] ~= nil
+        end,
+        get_data = function(unit, field_name)
+            return unit.data[field_name]
+        end,
+    }
+    enter_expedition(harness, game_mode)
+    assert_equal(true, valid("material_expeditions_loot", sanctuary_item), "an item of the sanctuary")
+    assert_equal(false, valid("material_expeditions_loot", next_item), "an item of the next location")
+
+    game_mode.in_sanctuary = false
+    assert_equal(false, valid("material_expeditions_loot", sanctuary_item), "an item of the sanctuary in the open")
+    assert_equal(true, valid("material_expeditions_loot", next_item), "an item of the location in the open")
+end)
+
+test("each new sanctuary section starts a new player tag generation", function()
+    local harness = new_harness()
+    local game_mode = new_expedition_game_mode({ in_sanctuary = true, sanctuary_section = 2, location = 3 })
+
+    enter_expedition(harness, game_mode)
+    harness.env._sync_expedition_item_state()
+    assert_equal(2, harness.mod._last_safe_zone_section_index, "the sanctuary's section")
+
+    local generation = harness.mod._player_smart_tag_generation
+
+    harness.env._sync_expedition_item_state()
+    assert_equal(generation, harness.mod._player_smart_tag_generation, "the same sanctuary")
+
+    game_mode.sanctuary_section = { index = 3 }
+    harness.env._sync_expedition_item_state()
+    assert_equal(3, harness.mod._last_safe_zone_section_index, "the next sanctuary's section")
+    assert_equal(generation + 1, harness.mod._player_smart_tag_generation, "a new generation")
+
+    -- A game mode that cannot name its sanctuary keeps the last section.
+    game_mode.get_active_safe_zone_section = function()
+        error("no sanctuary")
+    end
+    harness.env._sync_expedition_item_state()
+    assert_equal(3, harness.mod._last_safe_zone_section_index, "the last section kept")
+    assert_equal(generation + 1, harness.mod._player_smart_tag_generation, "no new generation")
+end)
+
+test("outside a sanctuary a store product is hidden through the game mode's store check", function()
+    local harness = new_harness()
+    local product = { name = "store_product" }
+    local game_mode = new_expedition_game_mode({ in_sanctuary = false })
+    local hide = harness.env._should_hide_expedition_store_product_in_open_zone
+
+    function game_mode:is_store_product(unit)
+        return unit == product
+    end
+
+    -- The store data getter of 1.13.4, which 1.14.0 removed, is not asked.
+    function game_mode:get_unit_store_data()
+        return {}
+    end
+
+    enter_expedition(harness, game_mode)
+    assert_equal(true, hide(product), "a store product in the open")
+    assert_equal(false, hide({ name = "other" }), "another unit in the open")
+
+    game_mode.in_sanctuary = true
+    assert_equal(false, hide(product), "a store product inside its sanctuary")
+end)
+
 local failures = {}
 
 for i = 1, #tests do

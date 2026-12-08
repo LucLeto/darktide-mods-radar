@@ -1864,6 +1864,26 @@ do
 end
 
 -- --------------------------------------------------------------------------------------------
+-- The Expedition logic object Darktide 1.14.0 removed. Its handlers are reached through the
+-- getters of the game mode and of the Expedition mechanism.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local EXPEDITION_FILES = {
+        "Radar_expeditions.lua",
+        "Radar_hazard_zones.lua",
+        "Radar_navmesh.lua",
+    }
+
+    for f = 1, #EXPEDITION_FILES do
+        local source = assert(io.open("Radar/scripts/mods/Radar/" .. EXPEDITION_FILES[f])):read("*a")
+
+        check(source:find("_game_mode_logic", 1, true) == nil,
+            EXPEDITION_FILES[f] .. " reads the Expedition logic object Darktide 1.14.0 removed")
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
 -- The Poxwalker Spewer, a Specialist with a setting and a colour of its own, ranked and faded like the Poxburster.
 -- --------------------------------------------------------------------------------------------
 
@@ -2631,7 +2651,8 @@ do
         'rawget(damage, "_fuse_started")',
         'rawget(damage, "_life_time")',
         'rawget(damage, "_marked_for_deletion")',
-        'rawget(logic, "_active_events")',
+        "game_mode.get_environmental_modifiers_handler",
+        'rawget(handler, "_active_environmental_modifiers")',
         'rawget(data, "dynamic_unit_spawning")',
         'rawget(entry, "deal_damage")',
         'rawget(entry, "start_time")',
