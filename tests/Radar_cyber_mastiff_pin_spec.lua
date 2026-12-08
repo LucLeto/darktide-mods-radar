@@ -9,6 +9,11 @@
 -- or still running to one another mastiff pins, keeps its own. The companion marker range, Normal
 -- unless set, keeps every companion on the radar however far away once Infinite, apart from the
 -- teammates' own range, and is named in every language the teammate one is.
+-- Through `_supported_ability_marker_state_for_unit`, an enemy under a companion's attack order,
+-- from a Cyber Mastiff or a servo skull, is ability-marked by the outline the game names
+-- `companion_order_target` since 1.14.0, in the colour of the game's outline settings or, without
+-- them, Radar's own red, and no longer by its old name `adamant_smart_tag`; the Sister Novitiate's double tag marks an
+-- enemy through the Veteran's `veteran_smart_tag` outline, and an attack order counts alongside it.
 
 local HELPERS_PATH = "Radar/scripts/mods/Radar/Radar_runtime_helpers.lua"
 local PLAYERS_PATH = "Radar/scripts/mods/Radar/Radar_players.lua"
@@ -435,6 +440,74 @@ test("the companion marker range is named in every language the teammate one is"
     assert_true(localization.companion_marker_range_mode_normal == localization.player_marker_range_mode_normal
         and localization.companion_marker_range_mode_infinite == localization.player_marker_range_mode_infinite,
         "the companion range options are not named like the teammate ones")
+end)
+
+test("an enemy under a companion's attack order is ability-marked through the outline the game renamed in 1.14.0", function()
+    local harness = new_harness()
+    local marker_state = harness.env._supported_ability_marker_state_for_unit
+    local radar_player_unit = harness.env._radar_player().unit
+    local enemy = harness:unit(10, 0)
+    local outline = { name = "companion_order_target", priority = 4 }
+    local outline_map = {
+        [enemy] = {
+            settings = {
+                companion_order_target = { priority = 4, color = { 0.5, 0.5, 1 } },
+            },
+            outlines = { outline },
+        },
+    }
+    local names, bracket_color = marker_state(enemy, outline_map, radar_player_unit)
+
+    assert_true(names ~= nil and #names == 1 and names[1] == "companion_order_target",
+        "an enemy under an attack order is not ability-marked")
+    assert_equal("220,128,128,255", bracket_color and table.concat(bracket_color, ","),
+        "the attack order's bracket colour from the game's outline settings")
+
+    -- Without the game's outline settings Radar's own red stands in.
+    outline_map[enemy].settings = nil
+    names, bracket_color = marker_state(enemy, outline_map, radar_player_unit)
+
+    assert_true(names ~= nil and names[1] == "companion_order_target",
+        "an enemy under an attack order is not ability-marked without the game's outline settings")
+    assert_equal("220,255,64,64", bracket_color and table.concat(bracket_color, ","),
+        "Radar's own colour for the attack order")
+
+    -- The name the outline had up to 1.13.4 no longer marks an enemy.
+    outline.name = "adamant_smart_tag"
+    names, bracket_color = marker_state(enemy, outline_map, radar_player_unit)
+
+    assert_nil(names, "the outline's old name still marks an enemy")
+    assert_nil(bracket_color, "the outline's old name still gives a bracket colour")
+end)
+
+test("an enemy under the Sister Novitiate's double tag is ability-marked through the Veteran's outline", function()
+    local harness = new_harness()
+    local marker_state = harness.env._supported_ability_marker_state_for_unit
+    local radar_player_unit = harness.env._radar_player().unit
+    local enemy = harness:unit(10, 0)
+    local outlines = { { name = "veteran_smart_tag", priority = 2 } }
+    local outline_map = {
+        [enemy] = {
+            settings = {
+                veteran_smart_tag = { priority = 2, color = { 1, 0.8, 0.4 } },
+                companion_order_target = { priority = 4, color = { 1, 0.25, 0.25 } },
+            },
+            outlines = outlines,
+        },
+    }
+    local names, bracket_color = marker_state(enemy, outline_map, radar_player_unit)
+
+    assert_true(names ~= nil and #names == 1 and names[1] == "veteran_smart_tag",
+        "an enemy under the double tag is not ability-marked")
+    assert_equal("220,255,204,102", bracket_color and table.concat(bracket_color, ","),
+        "the double tag's bracket colour")
+
+    -- An attack order on the same enemy counts with it, after it in the game's priority order.
+    outlines[2] = { name = "companion_order_target", priority = 4 }
+    names = marker_state(enemy, outline_map, radar_player_unit)
+
+    assert_true(names ~= nil and #names == 2 and names[1] == "veteran_smart_tag"
+        and names[2] == "companion_order_target", "an attack order on a double-tagged enemy does not count with it")
 end)
 
 local failures = {}

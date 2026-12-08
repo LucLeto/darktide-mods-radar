@@ -55,7 +55,9 @@ return function(env)
     local COMPANION_TARGET_OVERLAP_DISTANCE_SQ = 2 * 2
     local SERVO_SKULL_STATES = CompanionServoSkullSettings.STATES
     --- Ability outlines Radar recognises on enemies, with fallback bracket colours and priorities.
-    -- The game's own outline settings take precedence when they carry a colour or priority.
+    -- The game's own outline settings take precedence when they carry a colour or priority. The
+    -- fallback priorities are those of game version 1.13.4, which still named a companion's
+    -- attack order outline `adamant_smart_tag`.
     -- `special_target` has no colour of its own; it borrows the Executioner's Stance colour
     -- and only counts while the Radar player is in that stance.
     local ABILITY_OUTLINE_BRACKET_ALPHA = 220
@@ -72,7 +74,7 @@ return function(env)
             default_color = { ABILITY_OUTLINE_BRACKET_ALPHA, 128, 102, 255 },
             default_priority = 2,
         },
-        adamant_smart_tag = {
+        companion_order_target = {
             default_color = { ABILITY_OUTLINE_BRACKET_ALPHA, 255, 64, 64 },
             default_priority = 2,
         },
