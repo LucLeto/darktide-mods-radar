@@ -11,7 +11,8 @@
 -- background as the backplate, or the shared backplate colour where it has none, the frame in the
 -- shared colours and in the targeting colour only while the enemy targets the Radar player, a flash
 -- only on a confirmed acquisition, the layers below every icon, one visual per unit with no garbage
--- per frame, and the texts in every language.
+-- per frame, Rodin Karnak's own emblem in the Monstrosity colours while every other Monstrosity keeps
+-- the skull, and the texts in every language.
 
 local HELPERS_PATH = "Radar/scripts/mods/Radar/Radar_runtime_helpers.lua"
 local TRACKING_PATH = "Radar/scripts/mods/Radar/Radar_tracking.lua"
@@ -908,8 +909,9 @@ local CONFIGURED_COLORS = {
 }
 
 --- Loads the HUD element against a fake UI stack and returns its `_target_visual`, `_build_draw_cache`
--- and the helpers that size a drawn marker, reading the given enemy definitions or the fake ones above.
-local function load_hud(settings, definitions)
+-- and the helpers that size a drawn marker, reading the given enemy definitions or the fake ones above,
+-- and the given marker and background colours by kind, or each presentation's own.
+local function load_hud(settings, definitions, marker_colors, background_colors)
     local mod = {}
     local env
 
@@ -917,6 +919,14 @@ local function load_hud(settings, definitions)
 
     function mod:get(setting_id)
         return settings and settings[setting_id] or nil
+    end
+
+    function mod:get_marker_color(kind, fallback)
+        return marker_colors and marker_colors[kind] or fallback
+    end
+
+    function mod:get_marker_background_color(kind, fallback)
+        return background_colors and background_colors[kind] or fallback
     end
 
     function mod:info()
@@ -1413,6 +1423,89 @@ test("the bosses whose Havoc emblem fills its box draw it smaller inside the fra
         assert_nil(hud.target_visual(enemy_target(kind, {}, "targeting_source"), draw_cache).icon_scale,
             kind .. " draws its icon smaller inside the frame")
     end
+end)
+
+test("Rodin Karnak draws his own emblem in the Monstrosity colours, every other Monstrosity the skull", function()
+    local marker_colors = { [MONSTROSITY] = { 255, 11, 22, 33 } }
+    local background_colors = { [MONSTROSITY] = { 200, 44, 55, 66 } }
+    local hud = load_hud({ show_boss_distance_text = true }, nil, marker_colors, background_colors)
+    local draw_cache = new_draw_cache(hud, 10)
+    local shared = hud.presentations[MONSTROSITY]
+    local beast = enemy_target(MONSTROSITY, {}, nil)
+    local wizard = enemy_target(MONSTROSITY, {}, nil)
+    local framed = enemy_target(MONSTROSITY, {}, "targeting_source")
+
+    beast.meta.breed_name = "chaos_beast_of_nurgle"
+    wizard.meta.breed_name = "renegade_wizard"
+    framed.meta.breed_name = "renegade_wizard"
+
+    local beast_visual = hud.target_visual(beast, draw_cache)
+    local shared_before = clone(shared)
+    local wizard_visual = hud.target_visual(wizard, draw_cache)
+    local framed_visual = hud.target_visual(framed, draw_cache)
+
+    assert_true(same_values(shared_before, shared), "drawing Rodin Karnak changed the shared Monstrosity presentation")
+    assert_equal("content/ui/materials/icons/presets/preset_05", beast_visual.icon, "a Beast of Nurgle's icon")
+    assert_equal(beast_visual.icon, hud.target_visual(enemy_target(MONSTROSITY, {}, nil), draw_cache).icon,
+        "a Monstrosity of unknown breed lost the skull")
+    assert_equal("content/ui/materials/icons/circumstances/six_one_01", wizard_visual.icon, "Rodin Karnak's icon")
+    assert_true(same_values(marker_colors[MONSTROSITY], wizard_visual.color), "Rodin Karnak's colour")
+    assert_true(same_values(background_colors[MONSTROSITY], wizard_visual.accent_color),
+        "Rodin Karnak's background colour")
+
+    for _, field in ipairs({ "size", "value_text", "value_text_color", "value_text_anchor" }) do
+        assert_true(same_values(beast_visual[field], wizard_visual[field]), "Rodin Karnak's " .. field)
+    end
+
+    assert_nil(wizard_visual.icon_scale, "Rodin Karnak's icon is drawn smaller without threat awareness")
+    assert_equal(wizard_visual.icon, framed_visual.icon, "Rodin Karnak lost his icon inside the frame")
+    assert_equal(0.75, framed_visual.icon_scale, "Rodin Karnak's icon scale inside the frame")
+    assert_equal(wizard_visual.size * 2, framed_visual.ring_base_size, "Rodin Karnak's frame size")
+end)
+
+test("Rodin Karnak's marker is his own shared presentation and allocates nothing without distance text, framed or not", function()
+    local hud = load_hud()
+    local draw_cache = new_draw_cache(hud, 10)
+    local plain = enemy_target(MONSTROSITY, {}, nil)
+    local framed = enemy_target(MONSTROSITY, {}, "not_targeting_source")
+
+    plain.meta.breed_name = "renegade_wizard"
+    framed.meta.breed_name = "renegade_wizard"
+
+    assert_true(hud.target_visual(plain, draw_cache) == hud.presentations.renegade_wizard,
+        "Rodin Karnak is not drawn from his own shared presentation")
+    assert_true(hud.target_visual(framed, draw_cache) == hud.target_visual(framed, draw_cache),
+        "Rodin Karnak's threat visual was built anew")
+
+    -- The game runs with the JIT off; compiled traces would count as garbage here.
+    local jit_api = rawget(_G, "jit")
+
+    if jit_api then
+        jit_api.off()
+        jit_api.flush()
+    end
+
+    collectgarbage("collect")
+    collectgarbage("stop")
+
+    local before = collectgarbage("count")
+
+    for frame = 1, 1000 do
+        draw_cache.draw_t = 10 + frame * 0.016
+        framed.threat_state = frame % 120 < 60 and "targeting_source" or "not_targeting_source"
+        hud.target_visual(plain, draw_cache)
+        hud.target_visual(framed, draw_cache)
+    end
+
+    local kilobytes = collectgarbage("count") - before
+
+    collectgarbage("restart")
+
+    if jit_api then
+        jit_api.on()
+    end
+
+    assert_true(kilobytes < 0.5, string.format("1000 frames of Rodin Karnak allocated %.2f KB", kilobytes))
 end)
 
 test("an enemy's threat visual is reused from frame to frame and allocates nothing", function()

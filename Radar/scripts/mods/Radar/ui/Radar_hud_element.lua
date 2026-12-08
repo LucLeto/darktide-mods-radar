@@ -430,11 +430,14 @@ local ARTWORK_MODE_ICON_PRESENTATIONS = {
         size = 14,
     },
 }
---- Presentation of every marker kind that has no dedicated visual builder.
+--- Presentation of every marker kind that has no dedicated visual builder, and of one Monstrosity breed.
 -- Entries are shared tables. `_target_visual` rewrites their colour fields for each target
--- before use, so any field that varies per target must be set on every draw. The Havoc emblems
--- of the Daemonhost, Captain and Karnak Twins fill their whole box, unlike the Monstrosity's
--- skull, so their `threat_icon_scale` draws them smaller inside the enemy threat frame.
+-- before use, so any field that varies per target must be set on every draw. The entry
+-- `renegade_wizard` is keyed by a breed rather than a kind; Rodin Karnak, Prophet of Decay, the
+-- boss of Spillway, is drawn with it in place of the Monstrosity's entry and is still coloured,
+-- shown and sized as a Monstrosity. The emblems of the Daemonhost, Captain, Karnak Twins and
+-- Spillway's Rodin Karnak fill their whole box, unlike the other Monstrosities' skull, so their
+-- `threat_icon_scale` draws them smaller inside the enemy threat frame.
 local PRESENTATIONS = {
     enemy_daemonhost = {
         icon = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_heinous_rituals",
@@ -448,6 +451,13 @@ local PRESENTATIONS = {
         color = _widget_color(255, 255, 64, 64),
         accent_color = _widget_color(220, 255, 0, 0),
         size = 16,
+    },
+    renegade_wizard = {
+        icon = "content/ui/materials/icons/circumstances/six_one_01",
+        color = _widget_color(255, 255, 64, 64),
+        accent_color = _widget_color(220, 255, 0, 0),
+        size = 16,
+        threat_icon_scale = 0.75,
     },
     enemy_captain = {
         icon = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_fading_light_1",
@@ -3459,8 +3469,8 @@ end
 -- the overlay trades that disc for the backplate in its background colour, so its own plate takes
 -- the frame's shape; bosses and hordes, which have no background, keep their one icon on the
 -- shared backplate colour. The rest of the enemy's look stays as it is. An icon whose art fills
--- its whole box, the Havoc emblems of some bosses, is drawn by its presentation's
--- `threat_icon_scale` so it clears the frame as the other icons do. The frame takes the
+-- its whole box, the emblems of some bosses, is drawn by its presentation's `threat_icon_scale`
+-- so it clears the frame as the other icons do. The frame takes the
 -- targeting colour while the enemy targets the Radar player, and the neutral colour while it
 -- targets someone else, nobody, or a target that cannot be read. An enemy seen targeting someone
 -- else or nobody that then targets the Radar player, between frames close together, starts a
@@ -3692,10 +3702,11 @@ end
 --- Picks the visual of a radar target.
 -- Tries, in order, the enemy, player tag, companion, teammate and Expedition builders, the
 -- artwork icon mode, the kind's presentation, the interaction icon and finally the unknown
--- pickup presentation, then applies the per-target overrides. Presentations are shared
--- tables; their colours are rewritten here for every target (for framed objective markers
--- the frame, icon and backplate colours) before use. While the coherency annotation is on, a
--- teammate takes the coherency look of `_coherency_marker_visual`, and an enemy with a
+-- pickup presentation, then applies the per-target overrides. A Monstrosity whose breed has a
+-- presentation of its own takes it in place of its kind's, in its kind's colours. Presentations
+-- are shared tables; their colours are rewritten here for every target (for framed objective
+-- markers the frame, icon and backplate colours) before use. While the coherency annotation is
+-- on, a teammate takes the coherency look of `_coherency_marker_visual`, and an enemy with a
 -- `threat_state` (its category shows threat awareness) takes the look of `_enemy_threat_visual`
 -- over its finished visual, bosses included.
 -- tab: target radar target
@@ -3812,6 +3823,10 @@ local function _target_visual(target, draw_cache)
 
     local presentation = rawget(PRESENTATIONS, target_kind)
 
+    if target_kind == "enemy_monstrosity" and meta ~= nil then
+        presentation = rawget(PRESENTATIONS, meta.breed_name) or presentation
+    end
+
     if presentation ~= nil then
         local display_mode = _artwork_mode(target_kind, draw_cache)
 
@@ -3826,7 +3841,7 @@ local function _target_visual(target, draw_cache)
         if debug_mode then
             _log_once(
                 LogBuckets.visuals,
-                "kind:" .. tostring(target_kind),
+                "kind:" .. tostring(target_kind) .. ":" .. tostring(presentation.icon),
                 string_format("[Radar] visual presentation | kind=%s icon=%s", tostring(target_kind),
                     tostring(presentation.icon))
             )
