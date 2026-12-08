@@ -4,19 +4,19 @@ Radar adds a compact, camera-oriented HUD radar for **Warhammer 40,000: Darktide
 
 This README serves two audiences. The first half is a feature and settings reference. The second half, starting at [Architecture](#architecture), explains how the Lua code is organized, how markers flow from the game to the HUD, how the optional integrations and the settings migrations work, and how the regression specs are run.
 
-## What's new in 4.0.0
+## What's new in 4.1.0
 
-- **Enemy threat awareness.** Each enemy category but Misc has an opt-in **… threat awareness** toggle. Its enemies sit on a backplate inside a frame that takes the **Targeting frame color** while the enemy targets you, and a marker flashes once when its enemy turns to you. See [Enemy threat awareness](#enemy-threat-awareness).
-- **Teammate and Cyber Mastiff coherency.** A frame in the player's color shows whether a teammate, or a mastiff whose owner has **Part of the Squad**, is in coherency with you, with a green flash when coherency is gained and a red one when it is lost. Both are on by default. See [Teammates](#teammates) and [Player Companions](#player-companions).
-- **Facing direction.** A small arrow shows where teammates look and which way the Cyber Mastiff and enemies face. It is on by default for teammates and the mastiff; enemies opt in per category. See [Facing direction](#facing-direction).
-- **Elevation fading.** Markers on other floors fade by their height difference from you, with one shared curve and a toggle per marker category. See [Elevation fading](#elevation-fading).
-- **Spectating.** While you are dead or captured, the radar follows the teammate you spectate instead of hiding. See [While spectating](#while-spectating).
-- **Companions.** **Companion marker range** can be **Infinite**, a Cyber Mastiff on its target stays on the radar however far away, and companions take their owner's slot color, as the game's nameplates do.
-- **Map geometry.** The Strikemap floor plan lights up the whole floor you stand on and draws its layers in a fixed order, and the Live scan floor rebuilds for every Expedition section. See [Strikemap integration notes](#strikemap-integration-notes) and [What the live scan covers](#what-the-live-scan-covers).
-- **Performance.** The radar takes about 16 % less time per frame, and the new **Performance profiling** debug option logs where Radar's time goes. See [Performance profiling](#performance-profiling).
-- **Fixes.** **View guides** follow your real field of view instead of a fixed 90°, and units with an outline no longer flood the console with warnings when they are destroyed.
-- **Labels.** Option and item names use the game's own terms in all 12 languages, for example **Specialists** instead of **Specials**.
-- **Regression specs.** 16 new specs, among them threat awareness, coherency, facing direction, elevation fading, the Radar player, the Strikemap geometry, the Live scan floor and the mastiff pin. See [Testing](#testing).
+- **Darktide 1.14.** Radar is updated for Darktide 1.14 and its 1.14.1 hotfix. Several of the fixes below repair what the update broke without an error message. See [Notes](#notes).
+- **Pox Gas.** In a mission with the **Pox Gas** condition, a hazard indicator beside the radar works like a traffic light for where you stand, and the gas zones show on the radar's floor, faint while their gas builds up. See [Pox Gas](#pox-gas).
+- **Hazards on the radar's floor.** The game's short-lived fire, gas and slime patches, the electrified floors of Expeditions while their current runs, and hazard zones: the Karnak Twins' mines, the strikes of the Voltaic Storm and the Dust Vortex in Expeditions, the blast reach of barrels and the burning rings of Rodin Karnak's dance in Spillway. See [Hazard patches](#hazard-patches), [Electrified floors](#electrified-floors) and [Hazard zones](#hazard-zones).
+- **Poxwalker Spewer.** The new Havoc enemy of Darktide 1.14 gets a marker of its own among the Specialists, with an **Icon only** / **Marked icon** / **Off** setting of its own, **Icon only** by default, and a color of its own, which starts as the default green of the **Tox enemy color** the Poxburster keeps. See [Specialists](#specialists).
+- **Sister Novitiate.** Teammates who play the new class show its class icon instead of an empty marker. See [Teammates](#teammates).
+- **Rodin Karnak, Prophet of Decay.** The boss of Spillway has an emblem of his own on the radar instead of the Monstrosity skull, and keeps every Monstrosity setting and color. See [High-Priority Enemies](#high-priority-enemies).
+- **Bomber icons.** The Scab Bomber and the Dreg Tox Bomber drew a white square on the radar and in their settings, because Darktide 1.14 no longer ships their grenade art. They now use the grenade icon of the game's team panel. See [Specialists](#specialists).
+- **Tagged targets.** Since Darktide 1.14.0, **Tagged enemies only** and **Tagged items only** hid tagged enemies and items, a tagged target no longer stayed at the radar's edge, and **Only highlight visible targets** hid tagged items behind walls. All three work again, also for an enemy that several players have tagged.
+- **Expeditions.** The Live scan floor rebuilds for every section again, and markers inside a Deadsider Sanctuary no longer vanish while the next location loads. Darktide 1.14 moved the game data Radar reads them from. See [Map geometry](#map-geometry) and [Marker Rules](#marker-rules).
+- **Companion orders.** **Ability-marked enemies** again counts an enemy you send a Cyber Mastiff or Servo Skull after, because Darktide 1.14.0 renamed the outline of that order. See [Ability outline and smart-tag examples](#ability-outline-and-smart-tag-examples).
+- **Regression specs.** A new spec for who tagged a unit, and checks for the Poxwalker Spewer, every class icon, Rodin Karnak's emblem, the renamed companion order outline, the Expedition data Darktide 1.14 moved and the icon materials it removed. See [Testing](#testing).
 
 ## Feature Overview
 
