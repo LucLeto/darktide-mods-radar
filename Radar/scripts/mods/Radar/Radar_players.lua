@@ -139,6 +139,11 @@ return function(env)
     end
 
     --- Returns the slot of the player whose smart tag is on a unit.
+    -- A unit keeps its tags in the order they were placed, an enemy up to four and anything else
+    -- one. The first tag decides, as it does for the game's own tag prompt and tag cluster, so the
+    -- slot holds while teammates add their tags. A tag loses its tagger once the tagger's unit is
+    -- gone, and the next tag decides instead. Game versions before 1.14.0 kept one tag per unit,
+    -- read through `unit_tag`.
     -- param: unit unit handle
     -- treturn: ?int player slot, nil when the unit is not tagged
     function _marked_by_player_slot_for_unit(unit)
@@ -147,6 +152,34 @@ return function(env)
         end
 
         local smart_tag_system = _safe_extension_system("smart_tag_system")
+        local unit_tag_ids = smart_tag_system and smart_tag_system.unit_tag_ids
+
+        if unit_tag_ids then
+            local ok_tag_ids, tag_ids = pcall(unit_tag_ids, smart_tag_system, unit)
+            local num_tag_ids = ok_tag_ids and type(tag_ids) == "table" and #tag_ids or 0
+
+            if num_tag_ids == 0 then
+                return nil
+            end
+
+            local tagger_player_by_tag_id = smart_tag_system.tagger_player_by_tag_id
+
+            if not tagger_player_by_tag_id then
+                return nil
+            end
+
+            for i = 1, num_tag_ids do
+                local ok_player, player = pcall(tagger_player_by_tag_id, smart_tag_system, tag_ids[i])
+                local slot = ok_player and _safe_player_slot(player) or nil
+
+                if slot ~= nil then
+                    return slot
+                end
+            end
+
+            return nil
+        end
+
         local unit_tag = smart_tag_system and smart_tag_system.unit_tag
 
         if not unit_tag then
