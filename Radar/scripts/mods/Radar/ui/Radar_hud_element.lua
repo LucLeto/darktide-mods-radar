@@ -104,6 +104,7 @@ local PLAYER_CLASS_ICONS = {
     adamant = "content/ui/materials/icons/classes/adamant",
     broker = "content/ui/materials/icons/classes/broker",
     cryptic = "content/ui/materials/icons/classes/cryptic",
+    dauntless = "content/ui/materials/icons/classes/dauntless",
 }
 local PLAYER_STATE_ICONS = {
     dead = "content/ui/materials/icons/player_states/dead",

@@ -12,7 +12,8 @@
 -- towards coherency only when its owner has the Part of the Squad aura, and then while the Radar
 -- player's own coherency list holds it; it takes the same look in its owner's slot colour, as the
 -- game's companion nameplate does, never in the bright slot colours, and a recoloured slot reaches
--- every companion once the draw cache reads the colours again.
+-- every companion once the draw cache reads the colours again. Each class of Darktide 1.14, the
+-- Sister Novitiate included, draws its own class icon.
 
 local PLAYERS_PATH = "Radar/scripts/mods/Radar/Radar_players.lua"
 local HUD_PATH = "Radar/scripts/mods/Radar/ui/Radar_hud_element.lua"
@@ -868,6 +869,22 @@ test("with the coherency annotation off, a teammate marker looks as before", fun
 
         for f = 1, #COHERENCY_FIELDS do
             assert_nil(visual[COHERENCY_FIELDS[f]], style .. " has " .. COHERENCY_FIELDS[f])
+        end
+    end
+end)
+
+test("every class of Darktide 1.14 draws its own class icon, the Sister Novitiate included", function()
+    local target_visual = load_target_visual()
+    local archetypes = { "veteran", "zealot", "psyker", "ogryn", "adamant", "broker", "cryptic", "dauntless" }
+
+    for a = 1, #archetypes do
+        local target = teammate(nil, {})
+
+        target.meta.archetype_name = archetypes[a]
+
+        for _, style in ipairs({ "icon_only", "marked_icon" }) do
+            assert_equal("content/ui/materials/icons/classes/" .. archetypes[a],
+                target_visual(target, new_draw_cache(style)).icon, archetypes[a] .. " / " .. style .. " class icon")
         end
     end
 end)
