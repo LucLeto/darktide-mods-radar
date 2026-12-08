@@ -236,11 +236,11 @@ local ENEMY_DROPDOWN_PRESENTATIONS = {
         icon_colour = DROPDOWN_ICON_COLOUR_WHITE,
     },
     show_enemy_renegade_grenadier = {
-        icon = "content/ui/materials/icons/abilities/throwables/default",
+        icon = "content/ui/materials/icons/throwables/hud/small/party_grenade",
         icon_colour = DROPDOWN_ICON_COLOUR_WHITE,
     },
     show_enemy_cultist_grenadier = {
-        icon = "content/ui/materials/icons/abilities/throwables/default",
+        icon = "content/ui/materials/icons/throwables/hud/small/party_grenade",
         icon_colour = DROPDOWN_ICON_COLOUR_TOX,
     },
     show_enemy_renegade_flamer = {

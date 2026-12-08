@@ -689,28 +689,30 @@ return function(env)
 
     --- Radar definition of every supported enemy breed, keyed by breed name.
     -- Each definition holds the category, icon, colours, sizes and visibility setting of the
-    -- breed's marker. Boss breeds are not listed here; they are classified by name.
+    -- breed's marker. Boss breeds are not listed here; they are classified by name. The Bombers
+    -- draw the grenade of the game's team panel, which fills its box from top to bottom, so it is
+    -- drawn smaller than the other Specialists' icons to sit inside the background disc as they do.
     ENEMY_RADAR_DEFINITIONS_BY_BREED = {
         renegade_grenadier = _enemy_radar_def(
             "special",
-            "content/ui/materials/icons/abilities/throwables/default",
+            "content/ui/materials/icons/throwables/hud/small/party_grenade",
             ENEMY_RADAR_DEFAULT_SCAB_COLOR,
             ENEMY_RADAR_DEFAULT_COLOR,
             "show_enemy_renegade_grenadier",
             {
-                icon_size = 12,
+                icon_size = 10,
                 background_size = 36,
                 bracket_size = 15,
             }
         ),
         cultist_grenadier = _enemy_radar_def(
             "special",
-            "content/ui/materials/icons/abilities/throwables/default",
+            "content/ui/materials/icons/throwables/hud/small/party_grenade",
             ENEMY_RADAR_DEFAULT_TOX_COLOR,
             ENEMY_RADAR_DEFAULT_COLOR,
             "show_enemy_cultist_grenadier",
             {
-                icon_size = 12,
+                icon_size = 10,
                 background_size = 36,
                 bracket_size = 15,
             }

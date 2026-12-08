@@ -1817,6 +1817,53 @@ check(stimm_tracked_kind_by_unit.unnamed_crate == "medical_crate_deployable",
 check(stimm_tracked_kind_by_unit.tagged_enemy == nil, "a unit with another tag target type is tracked as a crate")
 
 -- --------------------------------------------------------------------------------------------
+-- Icon materials Darktide 1.14 removed, which draw as a white square.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local REMOVED_MATERIALS = {
+        "content/ui/materials/icons/abilities/throwables/default",
+        "content/ui/materials/icons/abilities/combat/default",
+        "content/ui/materials/icons/abilities/ultimate/default",
+    }
+    local MATERIAL_FILES = {
+        "Radar_enemy_definitions.lua",
+        "Radar_data.lua",
+        "Radar_pickups.lua",
+        "Radar_expeditions.lua",
+        "Radar_mission_objectives.lua",
+        "compatibility/Radar_safe_route.lua",
+        "ui/Radar_hud_element.lua",
+        "ui/Radar_hud_renderer.lua",
+        "ui/Radar_hazard_patch_renderer.lua",
+        "ui/Radar_pox_gas_indicator.lua",
+    }
+
+    for f = 1, #MATERIAL_FILES do
+        local source = assert(io.open("Radar/scripts/mods/Radar/" .. MATERIAL_FILES[f])):read("*a")
+
+        for m = 1, #REMOVED_MATERIALS do
+            check(source:find(REMOVED_MATERIALS[m], 1, true) == nil,
+                MATERIAL_FILES[f] .. ": still draws " .. REMOVED_MATERIALS[m])
+        end
+    end
+
+    for _, kind in ipairs({ "enemy_renegade_grenadier", "enemy_cultist_grenadier" }) do
+        local definition = env.ENEMY_RADAR_DEFINITION_BY_KIND[kind] or {}
+
+        check(definition.icon ~= nil and data_source:find("    " .. tostring(definition.setting_id) .. " = {" .. LF
+            .. '        icon = "' .. definition.icon .. '"', 1, true) ~= nil,
+            kind .. ": its dropdown does not preview the icon its marker draws")
+    end
+
+    for _, kind in ipairs({ "enemy_renegade_grenadier", "enemy_cultist_grenadier" }) do
+        check((env.ENEMY_RADAR_DEFINITION_BY_KIND[kind] or {}).icon
+            == "content/ui/materials/icons/throwables/hud/small/party_grenade",
+            kind .. ": does not draw the grenade icon of the game's team panel")
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
 -- Pox Gas: a hazard indicator beside the radar and zones on its floor, and no marker kind.
 -- --------------------------------------------------------------------------------------------
 
