@@ -135,7 +135,6 @@ local function new_harness()
         KIND_TO_SETTING = {},
         RESPAWN_MARKER_KINDS = {},
         SAFEROUTE_MARKER_KINDS = {},
-        POX_GAS_MARKER_KINDS = {},
         ENEMY_RADAR_DEFINITION_BY_KIND = {},
         NEARBY_HIGHLIGHT_SETTING_BY_GROUP = {},
         CLASS = { InputService = {} },

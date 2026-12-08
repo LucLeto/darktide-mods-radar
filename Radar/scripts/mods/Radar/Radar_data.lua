@@ -406,10 +406,6 @@ local MARKER_DROPDOWN_PRESENTATIONS = {
         icon = "content/ui/materials/hud/interactions/icons/barrel_explosive",
         icon_colour = RadarColorSettings.default_marker_color("hazard_fire_barrel"),
     },
-    show_pox_gas_corals = {
-        icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
-        icon_colour = RadarColorSettings.default_marker_color("hazard_pox_gas_coral"),
-    },
     show_large_ammunition_crate = {
         icon = "content/ui/materials/hud/interactions/icons/pocketable_ammo",
         icon_colour = RadarColorSettings.default_marker_color("pickup_large_ammunition_crate"),
@@ -1391,6 +1387,32 @@ local function _respawn_runback_dropdown()
     return widget
 end
 
+--- Builds a barrel marker's icon / icon and distance / off dropdown with its blast zone dropdown nested inside it.
+-- The blast zone hangs off the marker, after the marker's colour, so DMF hides it while the
+-- marker is off. It outlines the barrel's blast while the barrel's fuse runs by default, around
+-- every barrel that can still blow, or never.
+-- string: setting_id barrel marker setting id
+-- string: blast_setting_id blast zone setting id
+-- treturn: tab widget
+local function _barrel_dropdown(setting_id, blast_setting_id)
+    local widget = _icon_distance_off_dropdown(setting_id, "icon_only")
+
+    widget.sub_widgets = {
+        {
+            setting_id = blast_setting_id,
+            type = "dropdown",
+            default_value = "triggered",
+            options = {
+                _dropdown_option("radar_outline_off", "off"),
+                _dropdown_option("barrel_blast_zone_triggered", "triggered"),
+                _dropdown_option("barrel_blast_zone_always", "always"),
+            },
+        },
+    }
+
+    return widget
+end
+
 --- Builds an Expedition location display mode dropdown.
 local function _expedition_marker_display_mode_dropdown(setting_id, default_value)
     return _icon_distance_off_dropdown(setting_id, default_value, EXPEDITION_DROPDOWN_PRESENTATIONS)
@@ -1994,11 +2016,6 @@ return {
                                     step_size_value = 1,
                                 },
                                 {
-                                    setting_id = "show_pox_gas_floor",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
                                     setting_id = "strikemap_geometry_in_overview",
                                     type = "checkbox",
                                     default_value = true,
@@ -2131,9 +2148,8 @@ return {
                                 _nearby_highlight_mode_dropdown("nearby_highlight_environment"),
                                 _nearby_highlight_radar_distance_text_checkbox("nearby_highlight_distance_text_environment"),
                                 _elevation_fade_category_checkbox("elevation_fade_environment"),
-                                _icon_distance_off_dropdown("show_explosive_barrels", "icon_only"),
-                                _icon_distance_off_dropdown("show_fire_barrels", "icon_only"),
-                                _icon_distance_off_dropdown("show_pox_gas_corals", "icon_only"),
+                                _barrel_dropdown("show_explosive_barrels", "explosive_barrel_blast_zone"),
+                                _barrel_dropdown("show_fire_barrels", "fire_barrel_blast_zone"),
                                 {
                                     setting_id = "show_medicae_station",
                                     type = "checkbox",
@@ -2153,6 +2169,72 @@ return {
                                 },
                                 {
                                     setting_id = "show_heretic_idol",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                            },
+                        },
+                        {
+                            setting_id = "hazards_group",
+                            type = "group",
+                            sub_widgets = {
+                                {
+                                    setting_id = "show_pox_gas_indicator",
+                                    type = "checkbox",
+                                    default_value = true,
+                                    sub_widgets = {
+                                        {
+                                            setting_id = "pox_gas_indicator_angle",
+                                            type = "numeric",
+                                            default_value = 135,
+                                            range = { 0, 359 },
+                                            decimals_number = 0,
+                                            step_size_value = 1,
+                                        },
+                                    },
+                                },
+                                {
+                                    setting_id = "show_pox_gas_floor",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_fire_patches",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_gas_patches",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_slime_patches",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_electric_floors",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_twin_mines",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_voltaic_storm",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_dust_vortex",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_hazard_spillway_rings",
                                     type = "checkbox",
                                     default_value = true,
                                 },

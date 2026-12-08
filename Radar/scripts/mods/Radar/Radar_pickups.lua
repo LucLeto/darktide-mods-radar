@@ -9,7 +9,8 @@
 -- Installer module, installed after `Radar_players.lua` into Radar's shared runtime
 -- environment (see `Radar.lua`). Contributes `_classify_interactee` (used by the tracking
 -- interactee scan), the scans `_scan_chests`, `_scan_hazard_props`, `_scan_destructibles`
--- and `_scan_smart_tag_targets`, and the idol state helpers with their reset. Relies at call
+-- and `_scan_smart_tag_targets`, `_hazard_prop_position` for the barrel blast outlines, and
+-- the idol state helpers with their reset. Relies at call
 -- time on the classifiers of `Radar_mission_objectives.lua`, `Radar_expeditions.lua` and
 -- `Radar_events.lua`, on tracking and on the runtime helpers.
 -- module: Radar_pickups
@@ -517,7 +518,8 @@ return function(env)
     end
 
     --- Returns where a hazard barrel is drawn; its explosion node, then its broadphase position, then its origin.
-    local function _hazard_prop_position(unit, extension)
+    -- Shared, so the barrel blast outlines of `Radar_hazard_zones.lua` sit where the markers do.
+    function _hazard_prop_position(unit, extension)
         return _safe_unit_node_position(unit, "c_explosion")
             or _safe_hazard_prop_broadphase_position(extension)
             or _safe_unit_position(unit)

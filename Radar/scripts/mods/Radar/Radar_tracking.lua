@@ -14,7 +14,8 @@
 -- `_kind_enabled`, the range predicates and distance helpers, and most of the radar `mod`
 -- API. Relies on the registries from `Radar_enemy_definitions.lua`, the runtime helpers,
 -- and at call time on the feature modules installed after it (players, pickups, mission
--- objectives, expeditions, events and Pox Gas), whose scans and resets it drives.
+-- objectives, expeditions, events, Pox Gas, liquid areas, hazard patches, hazard zones and
+-- electric floors), whose scans and resets it drives.
 -- module: Radar_tracking
 -- author: LucLeto
 return function(env)
@@ -1192,10 +1193,6 @@ return function(env)
             return false
         end
 
-        if POX_GAS_MARKER_KINDS[kind] then
-            return false
-        end
-
         if SAFEROUTE_MARKER_KINDS[kind] then
             return false
         end
@@ -1318,10 +1315,6 @@ return function(env)
             return true
         end
 
-        if POX_GAS_MARKER_KINDS[kind] then
-            return true
-        end
-
         if not _is_enemy_kind(kind) then
             return false
         end
@@ -1368,6 +1361,7 @@ return function(env)
         "draw_layout",
         "draw_frame",
         "draw_geometry",
+        "draw_hazards",
         "draw_markers",
         "draw_marker_project",
         "draw_marker_visual",
@@ -1382,6 +1376,7 @@ return function(env)
         "draw_geometry_selected",
         "draw_geometry_in_shape",
         "draw_geometry_triangles",
+        "draw_hazard_triangles",
     }
     --- Timings the HUD adds up over several stretches of one draw and records once per draw.
     -- The radar frame is drawn before and after the map geometry, and each marker step runs
@@ -1389,6 +1384,7 @@ return function(env)
     local PROFILE_ACCUMULATED_NAMES = {
         "draw_frame",
         "draw_geometry",
+        "draw_hazards",
         "draw_marker_project",
         "draw_marker_visual",
         "draw_marker_brackets",
@@ -1804,7 +1800,7 @@ return function(env)
             _profile_value_text(metrics.scan_tracked)
         ))
         mod:info(string_format(
-            "[Radar] profile draw | draws/s=%.1f total_ms=%s gate_ms=%s setup_ms=%s cache_ms=%s cache_refreshes/s=%.2f layout_ms=%s frame_ms=%s geometry_ms=%s markers_ms=%s overlays_ms=%s highlights_ms=%s finish_ms=%s drawn=%s geometry_selected=%s geometry_in_shape=%s geometry_triangles=%s",
+            "[Radar] profile draw | draws/s=%.1f total_ms=%s gate_ms=%s setup_ms=%s cache_ms=%s cache_refreshes/s=%.2f layout_ms=%s frame_ms=%s geometry_ms=%s markers_ms=%s overlays_ms=%s highlights_ms=%s finish_ms=%s drawn=%s geometry_selected=%s geometry_in_shape=%s geometry_triangles=%s hazards_ms=%s hazard_triangles=%s",
             metrics.draw_total.count / window_s,
             _profile_timing_text(metrics.draw_total, 1),
             _profile_timing_text(metrics.draw_gate, 1),
@@ -1821,7 +1817,9 @@ return function(env)
             _profile_value_text(metrics.draw_markers_drawn),
             _profile_value_text(metrics.draw_geometry_selected),
             _profile_value_text(metrics.draw_geometry_in_shape),
-            _profile_value_text(metrics.draw_geometry_triangles)
+            _profile_value_text(metrics.draw_geometry_triangles),
+            _profile_timing_text(metrics.draw_hazards, 1),
+            _profile_value_text(metrics.draw_hazard_triangles)
         ))
 
         local drawn = metrics.draw_markers_drawn.total
@@ -2082,10 +2080,12 @@ return function(env)
     -- a Cyber Mastiff pins or the mastiff pinning it. An enemy whose category shows threat
     -- awareness also takes its `threat_state` from the last threat pass. The unclustered list is
     -- kept for highlights; Tech-Remnants are then clustered, the list sorted and cut to the marker
-    -- limit. Last, each target left gets the share of its opacity its category's elevation fade
+    -- limit. Each target left then gets the share of its opacity its category's elevation fade
     -- keeps, `elevation_alpha`, nil for all of it, and an enemy the threat pass has not seen yet
     -- reads its threat state at once, so a new enemy shows its frame right away and one the marker
-    -- limit cuts is never read. Without a usable Radar player the list is empty.
+    -- limit cuts is never read. Last, the targets left are handed to
+    -- `_sync_hazard_barrel_outlines`, so a barrel's blast outline is drawn only while its marker
+    -- is among them. Without a usable Radar player the list is empty.
     -- treturn: tab radar targets
     local function _collect_radar_targets()
         local radar_player = _radar_player()
@@ -2195,7 +2195,6 @@ return function(env)
                     kind == "location_attention" or
                     kind == "location_ping" or
                     kind == "location_threat" or
-                    POX_GAS_MARKER_KINDS[kind] == true or
                     SAFEROUTE_MARKER_KINDS[kind] == true or
                     RESPAWN_MARKER_KINDS[kind] == true
                 priority_target_cache[kind] = is_priority_target
@@ -2264,7 +2263,8 @@ return function(env)
         -- faces, except a teammate who is dead, waiting for rescue or captured, and a Cyber Mastiff
         -- pinning an enemy and the enemy it pins; every other target, reusing a pooled table, has
         -- its heading cleared. Likewise an enemy whose category shows threat awareness takes the
-        -- threat state the last pass read for it, if any, and every other target none.
+        -- threat state the last pass read for it, if any, and every other target none, and a
+        -- barrel takes the end of its running fuse, which makes its marker flash.
         -- param: unit unit handle, or the point id
         -- tab: data tracked entry
         local function append_target(unit, data)
@@ -2449,6 +2449,8 @@ return function(env)
             target.heading_x = heading_x
             target.heading_y = heading_y
             target.threat_state = threat_state
+            target.hazard_fuse_end_t = (kind == "hazard_explosive_barrel" or kind == "hazard_fire_barrel")
+                and _hazard_barrel_fuse_end_t(unit) or nil
 
             targets[target_count] = target
         end
@@ -2517,6 +2519,8 @@ return function(env)
                 target.threat_state = threat_state
             end
         end
+
+        _sync_hazard_barrel_outlines(targets, was_capped and max_markers or target_total)
 
         mod._last_radar_unclustered_marker_count = unclustered_total
         mod._last_radar_candidate_marker_count = target_total
@@ -2848,7 +2852,11 @@ return function(env)
             _scan_respawn_rewind_markers()
             _scan_safe_route_markers()
             _scan_pox_gas()
+            _scan_hazard_patches()
         end
+
+        _scan_hazard_zones(droppable_scan_due)
+        _scan_electric_floors()
 
         if profile_mark then
             profile_mark = _profile_phase("droppable", profile_mark)
@@ -2870,6 +2878,7 @@ return function(env)
         end
 
         _debug_log_scan()
+        _capture_liquid_areas()
     end
 
     -- ----------------------------------------------------------------------------
@@ -2913,6 +2922,10 @@ return function(env)
         _reset_respawn_rewind_state()
         _reset_safe_route_state()
         _reset_pox_gas_state()
+        _reset_liquid_area_state()
+        _reset_hazard_patch_state()
+        _reset_hazard_zone_state()
+        _reset_electric_floor_state()
         _reset_highlight_outlines()
         mod._overview_mode_active = false
         mod._overview_zoom_range = _normalize_overview_zoom_range(mod:get("overview_zoom_range"))

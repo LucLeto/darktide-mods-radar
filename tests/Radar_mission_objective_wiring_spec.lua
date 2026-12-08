@@ -1817,140 +1817,127 @@ check(stimm_tracked_kind_by_unit.unnamed_crate == "medical_crate_deployable",
 check(stimm_tracked_kind_by_unit.tagged_enemy == nil, "a unit with another tag target type is tracked as a crate")
 
 -- --------------------------------------------------------------------------------------------
--- Nurgle corals of the Pox Gas condition, one kind per phase under one dropdown.
+-- Pox Gas: a hazard indicator beside the radar and zones on its floor, and no marker kind.
 -- --------------------------------------------------------------------------------------------
 
-local POX_GAS_KINDS = { "hazard_pox_gas_coral", "hazard_pox_gas_coral_warning", "hazard_pox_gas_coral_active" }
-local POX_GAS_SETTING_ID = "show_pox_gas_corals"
-local POX_GAS_ICON = "content/ui/materials/icons/circumstances/nurgle_manifestation_01"
+do
+    local POX_GAS_ICON = "content/ui/materials/icons/circumstances/nurgle_manifestation_01"
+    local INDICATOR_STATES = { "safe", "potential", "imminent", "active" }
+    local indicator_source = assert(io.open("Radar/scripts/mods/Radar/ui/Radar_pox_gas_indicator.lua")):read("*a")
+    local layer_source = assert(io.open("Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua")):read("*a")
+    local locals = 0
 
-for i = 1, #POX_GAS_KINDS do
-    local kind = POX_GAS_KINDS[i]
-
-    check(env.POX_GAS_MARKER_KINDS[kind] == true, kind .. ": missing from POX_GAS_MARKER_KINDS")
-    check(env.KIND_TO_SETTING[kind] == POX_GAS_SETTING_ID, kind .. ": is shown by " .. tostring(env.KIND_TO_SETTING[kind]))
-    check(mod:get_marker_scale_group(kind) == "environment_group",
-        kind .. ": is in the " .. tostring(mod:get_marker_scale_group(kind)) .. " scale group")
-    check(mod:get_elevation_fade_setting(kind) == "elevation_fade_environment",
-        kind .. ": does not fade with the Environment group")
-    check(env.NEARBY_HIGHLIGHT_EXCLUDED_KINDS[kind] == true, kind .. ": can get a nearby highlight")
-    check(mod:get_target_selection_priority(kind) == 0,
-        kind .. ": competes with priority targets under the marker limit")
-    check(mod:get_target_render_layer(kind) < 0
-        and mod:get_target_render_layer(kind) == mod:get_target_render_layer(POX_GAS_KINDS[1]),
-        kind .. ": is not on the corals' own render layer below the other markers")
-    check(mod:get_icon_distance_marker_display_mode(kind) == "icon_only",
-        kind .. ": defaults to " .. tostring(mod:get_icon_distance_marker_display_mode(kind)))
-    check(#mod:get_marker_color(kind) == 4, kind .. ": has no marker colour")
-    check(hud_source:find("    " .. kind .. " = {", 1, true) ~= nil, kind .. ": missing PRESENTATIONS entry")
-end
-
--- The one dropdown drives all three kinds.
-for _, mode in ipairs({ "icon_distance", "off" }) do
-    mod:set(POX_GAS_SETTING_ID, mode)
-
-    for i = 1, #POX_GAS_KINDS do
-        check(mod:get_icon_distance_marker_display_mode(POX_GAS_KINDS[i]) == mode,
-            POX_GAS_KINDS[i] .. ": does not follow the coral dropdown set to " .. mode)
+    for _ in indicator_source:gmatch(LF .. "local [_%a]") do
+        locals = locals + 1
     end
+
+    check(locals < 200, "ui/Radar_pox_gas_indicator.lua declares " .. locals .. " file level locals; LuaJIT allows 200")
+    check_declared_aliases(indicator_source, "ui/Radar_pox_gas_indicator.lua")
+    check_local_use_before_declaration(indicator_source, "ui/Radar_pox_gas_indicator.lua")
+
+    -- The Nurgle coral markers gave way to the indicator. Nothing of them is left that would
+    -- register a kind without a setting, a setting without a widget or a text without a use.
+    for label, source in pairs({
+        ["Radar_enemy_definitions.lua"] = definitions_source,
+        ["Radar_tracking.lua"] = tracking_source,
+        ["Radar_pox_gas.lua"] = pox_gas_source,
+        ["Radar_data.lua"] = data_source,
+        ["Radar_localization.lua"] = localization_source,
+        ["ui/Radar_hud_element.lua"] = hud_source,
+    }) do
+        check(source:find("pox_gas_coral", 1, true) == nil and source:find("POX_GAS_MARKER_KINDS", 1, true) == nil,
+            label .. ": still knows the Nurgle coral markers")
+    end
+
+    check(color_settings.anchored_color_settings.show_pox_gas_corals == nil
+        and color_settings.default_color("hazard_pox_gas_coral_marker") == nil,
+        "the colour settings still list the Nurgle coral markers")
+
+    -- The indicator draws the coral art the markers drew. The hazard patch layer loads it and
+    -- hands its draw on under its own name, which the HUD element already holds.
+    check(indicator_source:find('local CORAL_MATERIAL = "' .. POX_GAS_ICON .. '"' .. LF, 1, true) ~= nil,
+        "the Pox Gas indicator does not draw the coral art of the Pox Gas condition")
+    check(layer_source:find(
+        'local RadarPoxGasIndicator = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_pox_gas_indicator")' .. LF,
+        1, true) ~= nil
+        and layer_source:find("RadarHazardPatches.draw_pox_gas_indicator = RadarPoxGasIndicator.draw" .. LF, 1, true)
+            ~= nil,
+        "the hazard patch layer does not load the Pox Gas indicator and hand its draw on")
+
+    -- Asked last among the overlays, for the legends' boxes: their count starts at zero in every
+    -- frame, the overview legends and the zoom indicator add theirs, and the indicator gets the
+    -- radar's own corner, size and style on the legends' layer.
+    local reset_at = hud_source:find("    _overview_scale_text_scratch.box_count = 0" .. LF, 1, true)
+    local legends_at = hud_source:find("    _draw_overview_scale_overlay(" .. LF, 1, true)
+    local zoom_at = hud_source:find(
+        "        _overview_scale_text_scratch.box_count = _overview_scale_text_scratch.box_count + 1" .. LF, 1, true)
+    local indicator_at = hud_source:find(
+        "    RadarHazardPatches.draw_pox_gas_indicator(ui_renderer, t, x, y, size, z + 30, radar_style," .. LF
+        .. "        _overview_scale_text_scratch.boxes, _overview_scale_text_scratch.box_count)" .. LF, 1, true)
+
+    check(reset_at ~= nil and legends_at ~= nil and zoom_at ~= nil and indicator_at ~= nil
+        and reset_at < legends_at and legends_at < zoom_at and zoom_at < indicator_at,
+        "the Pox Gas indicator is not drawn after the legends it keeps clear of, or not with their boxes")
+
+    -- A reader only: the Pox Gas module says where the player stands and the indicator shows it.
+    check(indicator_source:find("    local get_pox_gas_indicator = mod.get_pox_gas_indicator" .. LF, 1, true) ~= nil
+        and pox_gas_source:find("    function mod:get_pox_gas_indicator()" .. LF, 1, true) ~= nil,
+        "the indicator does not ask the Pox Gas module for the player's state")
+    check(indicator_source:find(":hook", 1, true) == nil, "the Pox Gas indicator hooks the game")
+
+    -- Its place is a slider of whole degrees under its toggle, and both share one default.
+    check(indicator_source:find('local ANGLE_SETTING_ID = "pox_gas_indicator_angle"' .. LF
+        .. "local DEFAULT_ANGLE = 135" .. LF, 1, true) ~= nil
+        and data_source:find('setting_id = "pox_gas_indicator_angle",' .. LF
+            .. '                                            type = "numeric",' .. LF
+            .. "                                            default_value = 135," .. LF
+            .. "                                            range = { 0, 359 }," .. LF
+            .. "                                            decimals_number = 0," .. LF
+            .. "                                            step_size_value = 1,", 1, true) ~= nil,
+        "the indicator's place is not a slider of 0 to 359 whole degrees that shares the indicator's default of 135")
+
+    -- A colour per state under the indicator's toggle, in the order of the states; the indicator
+    -- asks for the same four in that order and falls back to their defaults.
+    local listed_prefixes = {}
+    local expected_prefixes = {}
+    local asked_prefixes = ""
+    local fallbacks = ""
+    local colors = {}
+
+    for _, descriptor in ipairs(color_settings.anchored_color_settings.show_pox_gas_indicator or {}) do
+        listed_prefixes[#listed_prefixes + 1] = descriptor.prefix
+    end
+
+    for index, state in ipairs(INDICATOR_STATES) do
+        local prefix = "pox_gas_indicator_" .. state
+        local color = color_settings.default_color(prefix) or { 0, 0, 0, 0 }
+
+        colors[index] = color
+        expected_prefixes[index] = prefix
+        asked_prefixes = asked_prefixes .. LF .. '    "' .. prefix .. '",'
+        fallbacks = fallbacks .. LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
+        check(color[1] == 255, "the indicator's " .. state .. " colour is not opaque")
+    end
+
+    check(table.concat(listed_prefixes, ",") == table.concat(expected_prefixes, ","),
+        "the indicator's toggle lists the colours " .. table.concat(listed_prefixes, ","))
+    check(indicator_source:match("local STATE_COLOR_PREFIXES = {(.-)" .. LF .. "}") == asked_prefixes
+        and indicator_source:match("local STATE_FALLBACK_COLORS = {(.-)" .. LF .. "}") == fallbacks,
+        "the indicator's colours and fallbacks are not the four colour settings and their defaults, in state order")
+
+    -- A warm white, a yellow, a red and the green of the Pox Gas zones.
+    local safe, potential, imminent, active = colors[1], colors[2], colors[3], colors[4]
+    local zone = color_settings.default_color("radar_navmesh_pox_gas") or { 0, 0, 0, 0 }
+
+    check(safe[2] >= 200 and safe[3] >= 200 and safe[4] >= 200 and safe[3] >= safe[4],
+        "the safe state does not default to a warm white")
+    check(potential[2] >= 230 and potential[3] >= 180 and potential[4] <= 60,
+        "the potential danger state does not default to a yellow")
+    check(imminent[2] >= 230 and imminent[3] <= 80 and imminent[4] <= 80,
+        "the imminent danger state does not default to a red")
+    check(active[2] == zone[2] and active[3] == zone[3] and active[4] == zone[4],
+        "the active danger state does not default to the green of the Pox Gas zones")
 end
-
-mod:set(POX_GAS_SETTING_ID, nil)
-
--- A plain coral is its icon alone; the two phases wear the objective frame around the same icon.
-local coral_presentation = hud_source:match(LF .. "    hazard_pox_gas_coral = {(.-)" .. LF .. "    },") or ""
-
-check(coral_presentation:find('        icon = "' .. POX_GAS_ICON .. '",', 1, true) ~= nil
-    and coral_presentation:find("plate_icon", 1, true) == nil
-    and coral_presentation:find("overlay_icon", 1, true) == nil,
-    "a coral without a phase is not the coral icon alone")
-
-for _, kind in ipairs({ "hazard_pox_gas_coral_warning", "hazard_pox_gas_coral_active" }) do
-    local presentation = hud_source:match(LF .. "    " .. kind .. " = {(.-)" .. LF .. "    },") or ""
-
-    check(presentation:find('overlay_icon = "' .. POX_GAS_ICON .. '"', 1, true) ~= nil,
-        kind .. ": does not draw the coral icon inside the frame")
-    check(presentation:find("        icon = OBJECTIVE_FRAME_ICON,", 1, true) ~= nil
-        and presentation:find("plate_icon = OBJECTIVE_PLATE_ICON,", 1, true) ~= nil,
-        kind .. ": does not wear the objective frame on a backplate")
-    check(presentation:find("        size = OBJECTIVE_FRAME_SIZE,", 1, true) ~= nil
-        and presentation:find("background_base_size = OBJECTIVE_FRAME_SIZE,", 1, true) ~= nil,
-        kind .. ": does not share the objective frame size")
-    check(presentation:find("overlay_base_size = OBJECTIVE_ICON_SIZE_BY_KIND." .. kind .. ",", 1, true) ~= nil
-        and ICON_SIZE_BY_KIND[kind] ~= nil and ICON_SIZE_BY_KIND[kind] >= 4
-        and ICON_SIZE_BY_KIND[kind] < OBJECTIVE_FRAME_SIZE,
-        kind .. ": has no icon size of its own inside the frame")
-end
-
--- The phases read apart without colour: a warning coral is hollow, its frame and icon in one colour
--- on a clear backplate, and an active coral is filled, a dark icon on a backplate in its frame's colour.
-local coral_color = mod:get_marker_color("hazard_pox_gas_coral")
-local warning_color = mod:get_marker_color("hazard_pox_gas_coral_warning")
-local warning_frame = mod:get_marker_frame_color("hazard_pox_gas_coral_warning")
-local warning_plate = mod:get_marker_plate_color("hazard_pox_gas_coral_warning")
-local active_icon = mod:get_marker_color("hazard_pox_gas_coral_active")
-local active_frame = mod:get_marker_frame_color("hazard_pox_gas_coral_active")
-local active_plate = mod:get_marker_plate_color("hazard_pox_gas_coral_active")
-
-check(mod:get_marker_frame_color("hazard_pox_gas_coral") == nil
-    and mod:get_marker_plate_color("hazard_pox_gas_coral") == nil,
-    "a coral without a phase has a frame or backplate colour")
-check(type(warning_frame) == "table" and warning_frame == warning_color,
-    "a warning coral's frame is not its warning colour")
-check(type(warning_plate) == "table" and warning_plate[1] == 0, "a warning coral's backplate is not clear")
-check(type(active_frame) == "table" and active_frame == active_plate and active_plate[1] == 255,
-    "an active coral's frame and backplate are not one opaque colour")
-check(active_icon[2] < 60 and active_icon[3] < 60 and active_icon[4] < 60,
-    "an active coral's icon is not dark on its filled backplate")
-check(active_plate[3] > active_plate[2] and active_plate[3] > active_plate[4],
-    "an active coral does not default to green")
-check(warning_color[2] > warning_color[4] and warning_color[3] > warning_color[4]
-    and not (warning_color[2] == coral_color[2] and warning_color[3] == coral_color[3]),
-    "a warning coral does not default to an amber of its own")
-
--- Three colours under the dropdown, in phase order; the clear backplate and the dark icon are no settings.
-local coral_color_prefixes = {}
-
-for _, descriptor in ipairs(color_settings.anchored_color_settings[POX_GAS_SETTING_ID] or {}) do
-    coral_color_prefixes[#coral_color_prefixes + 1] = descriptor.prefix
-end
-
-check(table.concat(coral_color_prefixes, ",") == "hazard_pox_gas_coral_marker,hazard_pox_gas_coral_warning_marker,"
-    .. "hazard_pox_gas_coral_active_plate",
-    "the coral dropdown lists the colours " .. table.concat(coral_color_prefixes, ","))
-check(data_source:find("    " .. POX_GAS_SETTING_ID .. " = {" .. LF .. '        icon = "' .. POX_GAS_ICON .. '"', 1, true)
-    ~= nil, "the coral dropdown does not preview the icon the marker draws")
-
-settings_store.hazard_pox_gas_coral_active_plate_color = { 255, 1, 2, 3 }
-settings_store.hazard_pox_gas_coral_warning_marker_color = { 255, 4, 5, 6 }
-mod:invalidate_radar_color_cache()
-
-check(mod:get_marker_frame_color("hazard_pox_gas_coral_active")[2] == 1
-    and mod:get_marker_plate_color("hazard_pox_gas_coral_active")[2] == 1
-    and mod:get_marker_frame_color("hazard_pox_gas_coral_warning")[2] == 4
-    and mod:get_marker_color("hazard_pox_gas_coral_warning")[2] == 4,
-    "a coral phase does not follow its colour setting")
-check(mod:get_marker_color("hazard_pox_gas_coral")[2] == coral_color[2]
-    and mod:get_mission_objective_frame_color()[2] ~= 1 and mod:get_mission_objective_frame_color()[2] ~= 4,
-    "a coral phase colour changed another marker's colour")
-
-settings_store.hazard_pox_gas_coral_active_plate_color = nil
-settings_store.hazard_pox_gas_coral_warning_marker_color = nil
-mod:invalidate_radar_color_cache()
-
--- Neither an item nor an enemy: the item tag filter must not hide a coral, and it keeps its arrows.
-check(item_kind_body ~= nil
-    and item_kind_body:find("        if POX_GAS_MARKER_KINDS[kind] then" .. LF .. "            return false", 1, true) ~= nil,
-    "a coral is treated as an item by the tag filter")
-check(vertical_marker_body ~= nil
-    and vertical_marker_body:find("        if POX_GAS_MARKER_KINDS[kind] then" .. LF .. "            return true", 1, true)
-        ~= nil,
-    "corals lost their vertical arrows")
-check(ignore_range_body ~= nil and ignore_range_body:find("pox_gas", 1, true) == nil
-    and ignore_range_body:find("POX_GAS", 1, true) == nil,
-    "a coral ignores the radar range")
-check(tracking_source:find("                    POX_GAS_MARKER_KINDS[kind] == true or" .. LF, 1, true) ~= nil,
-    "corals never reach the render layer lookup, so they are drawn among the items")
 
 check(respawn_droppable_block ~= nil and respawn_droppable_block:find("_scan_pox_gas()", 1, true) ~= nil,
     "the Pox Gas scan does not run in the droppable block that rebuilds the tracked points")
@@ -1966,13 +1953,19 @@ check(pox_gas_install_at ~= nil and navmesh_install_at ~= nil and pox_gas_instal
 -- A reader only: the scope gate comes before anything else is asked, the game's state is read
 -- from the components' own fields, and nothing of the game is hooked or called to change it.
 local pox_gas_scan_body = pox_gas_source:match("local function _scan%(%)(.-)" .. LF .. "    end") or ""
-local pox_gas_gate_at = pox_gas_scan_body:find("_mission_has_pox_gas()", 1, true)
-local pox_gas_settings_at = pox_gas_scan_body:find("_kind_enabled(CORAL_KIND)", 1, true)
+local pox_gas_gate_at = pox_gas_scan_body:find("_pox_gas_mutator()", 1, true)
+local pox_gas_settings_at = pox_gas_scan_body:find("mod:get(FLOOR_SETTING_ID) ~= false", 1, true)
+local pox_gas_all_off_at = pox_gas_scan_body:find("if not floor_enabled and not indicator_enabled then", 1, true)
 local pox_gas_system_at = pox_gas_scan_body:find('_safe_extension_system("component_system")', 1, true)
 
-check(pox_gas_gate_at ~= nil and pox_gas_settings_at ~= nil and pox_gas_system_at ~= nil
-    and pox_gas_gate_at < pox_gas_settings_at and pox_gas_settings_at < pox_gas_system_at,
-    "the Pox Gas scan reads settings or components before its mission gate")
+check(pox_gas_gate_at ~= nil and pox_gas_settings_at ~= nil and pox_gas_all_off_at ~= nil
+    and pox_gas_system_at ~= nil and pox_gas_gate_at < pox_gas_settings_at
+    and pox_gas_scan_body:find("mod:get(INDICATOR_SETTING_ID) ~= false", 1, true) ~= nil
+    and pox_gas_settings_at < pox_gas_all_off_at and pox_gas_all_off_at < pox_gas_system_at,
+    "the Pox Gas scan reads settings before its mission gate, or components before its two options")
+check(pox_gas_source:find('local FLOOR_SETTING_ID = "show_pox_gas_floor"' .. LF
+    .. '    local INDICATOR_SETTING_ID = "show_pox_gas_indicator"' .. LF, 1, true) ~= nil,
+    "the two options of the Pox Gas scan are not the zones and the indicator")
 check(pox_gas_source:find('local POX_GAS_MUTATOR_NAME = "mutator_toxic_gas_volumes"', 1, true) ~= nil,
     "the scope gate is not the mission gas mutator")
 check(pox_gas_source:find(":hook", 1, true) == nil and pox_gas_source:find("set_volume_enabled", 1, true) == nil
@@ -1984,20 +1977,21 @@ check(pox_gas_source:find('rawget(component, "_volume_enabled") == true', 1, tru
 check(pox_gas_source:find("local SAMPLE_HEIGHT = 0.1", 1, true) ~= nil,
     "the floor is not sampled at the height the game tests a unit at")
 
--- The floor tint is its own setting with its own colour, apart from the three floor bands.
-local pox_gas_tint = color_settings.default_color("radar_navmesh_pox_gas")
-local pox_gas_tint_anchored = false
+-- The zones have their own setting with their own colour, apart from the three floor bands.
+local pox_gas_zone_color = color_settings.default_color("radar_navmesh_pox_gas")
+local pox_gas_zone_anchored = false
 
 for _, descriptor in ipairs(color_settings.anchored_color_settings.show_pox_gas_floor or {}) do
-    pox_gas_tint_anchored = pox_gas_tint_anchored or descriptor.prefix == "radar_navmesh_pox_gas"
+    pox_gas_zone_anchored = pox_gas_zone_anchored or descriptor.prefix == "radar_navmesh_pox_gas"
 end
 
-check(pox_gas_tint_anchored, "the Pox Gas tint colour is not under its own toggle")
-check(type(pox_gas_tint) == "table" and pox_gas_tint[1] >= 40 and pox_gas_tint[1] <= 160
-    and pox_gas_tint[3] > pox_gas_tint[2] and pox_gas_tint[3] > pox_gas_tint[4],
-    "the Pox Gas tint does not default to a translucent green")
+check(pox_gas_zone_anchored, "the Pox Gas zone colour is not under its own toggle")
+check(type(pox_gas_zone_color) == "table" and pox_gas_zone_color[1] >= 40 and pox_gas_zone_color[1] <= 160
+    and pox_gas_zone_color[3] > pox_gas_zone_color[2] and pox_gas_zone_color[3] > pox_gas_zone_color[4],
+    "the Pox Gas zones do not default to a translucent green")
 
--- Every text exists in every language, and the tint is named with the game's own word for Pox Gas.
+-- Every text exists in every language, and the game's own word for Pox Gas names the indicator
+-- and the zones.
 local POX_GAS_TERM_BY_LANGUAGE = {
     en = "Pox Gas",
     fr = "Gaz vérolé",
@@ -2014,14 +2008,19 @@ local POX_GAS_TERM_BY_LANGUAGE = {
 }
 
 for _, key in ipairs({
-    POX_GAS_SETTING_ID,
-    POX_GAS_SETTING_ID .. "_tooltip",
+    "hazards_group",
+    "show_pox_gas_indicator",
+    "show_pox_gas_indicator_tooltip",
+    "pox_gas_indicator_angle",
+    "pox_gas_indicator_angle_tooltip",
+    "pox_gas_indicator_safe_color",
+    "pox_gas_indicator_potential_color",
+    "pox_gas_indicator_imminent_color",
+    "pox_gas_indicator_active_color",
+    "pox_gas_indicator_color_slider_tooltip",
     "show_pox_gas_floor",
     "show_pox_gas_floor_tooltip",
     "radar_navmesh_pox_gas_color",
-    "pox_gas_coral_warning_color_title",
-    "pox_gas_coral_active_color_title",
-    "pox_gas_coral_phase_color_slider_tooltip",
 }) do
     for _, language in ipairs(LOCALIZATION_LANGUAGES) do
         local text = localization[key] and localization[key][language]
@@ -2030,13 +2029,780 @@ for _, key in ipairs({
     end
 end
 
-for _, key in ipairs({ "show_pox_gas_floor", "show_pox_gas_floor_tooltip", "radar_navmesh_pox_gas_color" }) do
+for _, key in ipairs({
+    "show_pox_gas_indicator",
+    "show_pox_gas_indicator_tooltip",
+    "show_pox_gas_floor",
+    "show_pox_gas_floor_tooltip",
+    "radar_navmesh_pox_gas_color",
+}) do
     for _, language in ipairs(LOCALIZATION_LANGUAGES) do
         local text = localization[key] and localization[key][language] or ""
         local term = POX_GAS_TERM_BY_LANGUAGE[language]
 
         check(text:find(term, 1, true) ~= nil or text:lower():find(term:lower(), 1, true) ~= nil,
             key .. " (" .. language .. "): does not use the game's word for Pox Gas")
+    end
+end
+
+-- The liquid area capture is installed with the feature modules, runs at the end of every scan
+-- once the scan's cost is taken, is cleared by the mission reset and is held to the lints above.
+do
+    local liquid_areas_source = assert(io.open("Radar/scripts/mods/Radar/Radar_liquid_areas.lua")):read("*a")
+    local install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_liquid_areas", shared_env)', 1, true)
+    local locals = 0
+
+    for _ in liquid_areas_source:gmatch(LF .. "    local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200, "Radar_liquid_areas.lua declares " .. locals .. " top level locals; LuaJIT allows 200")
+    check_declared_aliases(liquid_areas_source, "Radar_liquid_areas.lua")
+    check_local_use_before_declaration(liquid_areas_source, "Radar_liquid_areas.lua")
+
+    check(install_at ~= nil and pox_gas_install_at ~= nil and navmesh_install_at ~= nil
+        and pox_gas_install_at < install_at and install_at < navmesh_install_at,
+        "the liquid area capture is not installed with the feature modules")
+    check(tracking_source:find("        _debug_log_scan()" .. LF .. "        _capture_liquid_areas()" .. LF .. "    end",
+        1, true) ~= nil,
+        "the liquid area capture does not run at the end of every scan, once the scan's cost is taken")
+    check(tracking_source:find("        _reset_liquid_area_state()" .. LF, 1, true) ~= nil,
+        "the mission reset does not clear the liquid area capture")
+
+    -- Debug logs gate everything; the setting is asked first and the game is read last.
+    local capture_body = liquid_areas_source:match("function _capture_liquid_areas%(%)(.-)" .. LF .. "    end") or ""
+    local gate_at = capture_body:find('if mod:get("debug_mode") ~= true then', 1, true)
+    local clock_at = capture_body:find("_safe_gameplay_time()", 1, true)
+    local run_at = capture_body:find("pcall(_capture)", 1, true)
+
+    check(gate_at ~= nil and clock_at ~= nil and run_at ~= nil and gate_at < clock_at and clock_at < run_at,
+        "the liquid area capture reads the game before it asks for the debug logs")
+
+    -- A reader only; nothing of the game is hooked, deleted or cleared, and the host's own
+    -- query, which a client's extension lacks, is not what the cells are read through.
+    check(liquid_areas_source:find(":hook", 1, true) == nil
+        and liquid_areas_source:find("mark_for_deletion", 1, true) == nil
+        and liquid_areas_source:find("remove_any_cell", 1, true) == nil
+        and liquid_areas_source:find("is_position_inside", 1, true) == nil,
+        "the liquid area capture hooks or drives the game's liquid areas, or asks the host's own query")
+    check(liquid_areas_source:find('rawget(extension, "_flow")', 1, true) ~= nil
+        and liquid_areas_source:find('rawget(extension, "_area_template_name")', 1, true) ~= nil,
+        "a patch's cells and template are not read from the extension's own fields")
+    check(liquid_areas_source:find("local ROW_PER_CELL = math_sqrt(3) * 0.5", 1, true) ~= nil,
+        "a cell's depth is not the row distance of the game's hex grid")
+end
+
+-- The hazard patches are a feature module of their own: installed after the liquid area capture,
+-- scanned on the droppable tick after Pox Gas, cleared by the mission reset, drawn by their own
+-- renderer on the map geometry layer, and held to the lints above.
+do
+    local hazard_source = assert(io.open("Radar/scripts/mods/Radar/Radar_hazard_patches.lua")):read("*a")
+    local hazard_renderer_source =
+        assert(io.open("Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua")):read("*a")
+    local navmesh_renderer_source =
+        assert(io.open("Radar/scripts/mods/Radar/ui/Radar_navmesh_renderer.lua")):read("*a")
+    local install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_hazard_patches", shared_env)', 1, true)
+    local liquid_areas_install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_liquid_areas", shared_env)', 1, true)
+    local locals = 0
+
+    for _ in hazard_source:gmatch(LF .. "    local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200, "Radar_hazard_patches.lua declares " .. locals .. " top level locals; LuaJIT allows 200")
+    locals = 0
+
+    for _ in hazard_renderer_source:gmatch(LF .. "local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200,
+        "ui/Radar_hazard_patch_renderer.lua declares " .. locals .. " file level locals; LuaJIT allows 200")
+    check_declared_aliases(hazard_source, "Radar_hazard_patches.lua")
+    check_declared_aliases(hazard_renderer_source, "ui/Radar_hazard_patch_renderer.lua")
+    check_local_use_before_declaration(hazard_source, "Radar_hazard_patches.lua")
+    check_local_use_before_declaration(hazard_renderer_source, "ui/Radar_hazard_patch_renderer.lua")
+
+    check(install_at ~= nil and liquid_areas_install_at ~= nil and navmesh_install_at ~= nil
+        and liquid_areas_install_at < install_at and install_at < navmesh_install_at,
+        "the hazard patch module is not installed with the feature modules")
+    check(tracking_source:find("            _scan_pox_gas()" .. LF .. "            _scan_hazard_patches()" .. LF
+        .. "        end", 1, true) ~= nil,
+        "the hazard patch scan does not close the droppable block, after the Pox Gas scan")
+    check(respawn_droppable_block ~= nil and respawn_droppable_block:find("_scan_hazard_patches()", 1, true) ~= nil,
+        "the hazard patch scan does not run on the droppable tick")
+    check(tracking_source:find("        _reset_hazard_patch_state()" .. LF, 1, true) ~= nil,
+        "the mission reset does not clear the hazard patches")
+
+    -- The three options are read before anything of the game, so with all of them off the scan is skipped.
+    local scan_body = hazard_source:match("local function _scan%(%)(.-)" .. LF .. "    end") or ""
+    local options_at = scan_body:find('mod:get("show_hazard_slime_patches") ~= false', 1, true)
+    local all_off_at = scan_body:find("if not fire and not gas and not slime then", 1, true)
+    local system_at = scan_body:find("_safe_extension_system(LIQUID_AREA_SYSTEM_NAME)", 1, true)
+
+    check(scan_body:find('mod:get("show_hazard_fire_patches") ~= false', 1, true) ~= nil
+        and scan_body:find('mod:get("show_hazard_gas_patches") ~= false', 1, true) ~= nil
+        and options_at ~= nil and all_off_at ~= nil and system_at ~= nil
+        and options_at < all_off_at and all_off_at < system_at,
+        "the hazard patch scan asks the game before its three options")
+    check(hazard_source:find('local LIQUID_AREA_SYSTEM_NAME = "liquid_area_system"', 1, true) ~= nil,
+        "the hazard patches are not read from the liquid area system")
+
+    -- A reader only; nothing of the game is hooked, deleted or cleared, and the host's own
+    -- query, which a client's extension lacks, is not what the cells are read through.
+    check(hazard_source:find(":hook", 1, true) == nil
+        and hazard_source:find("mark_for_deletion", 1, true) == nil
+        and hazard_source:find("remove_any_cell", 1, true) == nil
+        and hazard_source:find("is_position_inside", 1, true) == nil
+        and hazard_source:find("is_position_in_liquid", 1, true) == nil,
+        "the hazard patch module hooks or drives the game's liquid areas, or asks the host's own query")
+    check(hazard_source:find('rawget(patch.extension, "_flow")', 1, true) ~= nil
+        and hazard_source:find('rawget(extension, "_area_template_name")', 1, true) ~= nil,
+        "a patch's cells and template are not read from the extension's own fields")
+    check(hazard_source:find("local ROW_PER_CELL = math_sqrt(3) * 0.5", 1, true) ~= nil,
+        "a cell's depth is not the row distance of the game's hex grid")
+    check(hazard_source:find("local j = math_floor(dy / row + 0.5)", 1, true) ~= nil
+        and hazard_source:find("local i = math_floor(dx / cell - j * 0.5 + 0.5)", 1, true) ~= nil,
+        "a cell is not snapped onto the grid as the game rounds a position, the row first")
+    check(hazard_source:find("local GRID_TOLERANCE = 0.125", 1, true) ~= nil,
+        "a cell may lie more than a network step off its grid point and still be drawn")
+
+    -- The allow-list holds what a capture has shown to hurt players, and the three hostile patches
+    -- Darktide 1.14.0 added, which its source shows to hurt or slow them, and nothing else.
+    local DRAWN = {
+        renegade_grenadier_fire_grenade = "FIRE",
+        prop_fire = "FIRE",
+        renegade_flamer_liquid_paint = "FIRE",
+        cultist_flamer_liquid_paint = "TOX_FIRE",
+        renegade_flamer_backpack = "FIRE",
+        interrupted_renegade_flamer_backpack = "FIRE",
+        cultist_flamer_backpack = "TOX_FIRE",
+        interrupted_cultist_flamer_backpack = "TOX_FIRE",
+        grudge_mark_combustion_fire = "FIRE",
+        cultist_grenadier_gas = "GAS",
+        rotten_armor = "GAS",
+        twin_toxic_gas = "GAS",
+        twin_gas_phase_toxic_gas = "GAS",
+        buildup_twin_toxic_gas = "GAS",
+        buildup_twin_toxic_gas_slow = "GAS",
+        grudge_mark_fuming_gas = "GAS",
+        beast_of_nurgle_slime = "SLIME",
+        havoc_enemy_corruption_liquid = "SLIME",
+        prop_corruptor = "SLIME",
+        nurgle_slime_world = "SLIME",
+        chaos_poxwalker_spewer_vomit = "SLIME",
+    }
+    local allow_list = hazard_source:match("local FAMILY_BY_TEMPLATE = {(.-)" .. LF .. "    }") or ""
+    local listed = 0
+
+    for name, family in allow_list:gmatch(LF .. "        ([%w_]+) = FAMILY_([%u_]+),") do
+        listed = listed + 1
+        check(DRAWN[name] == family, name .. " is on the allow-list as " .. family)
+    end
+
+    check(listed == 21, "the allow-list holds " .. listed .. " templates instead of the 21 hostile ones")
+
+    for _, name in ipairs({
+        "fire_grenade", "broker_tox_grenade", "fire_trap", "shock_trap", "promethium",
+        "ambush_disappear_toxic_gas", "prop_druglab_tank", "prop_filtration_tank",
+        "twin_grenade_gas", "toxic_gas",
+    }) do
+        check(allow_list:find(LF .. "        " .. name .. " = ", 1, true) == nil,
+            name .. " is on the allow-list, friendly or without a capture")
+    end
+
+    local faint_list = hazard_source:match("local FAINT_TEMPLATES = {(.-)" .. LF .. "    }") or ""
+
+    check(faint_list == LF .. "        buildup_twin_toxic_gas = true," .. LF .. "        buildup_twin_toxic_gas_slow = true,",
+        "the faint look is not that of the two buildup templates alone")
+
+    -- The HUD element loads the layer and draws it after whichever floor plan is drawn, on the map
+    -- geometry's layer, before the frame's foreground.
+    local navmesh_draw_at = hud_source:find("            RadarNavmesh.draw(ui_renderer, t,", 1, true)
+    local hazard_draw_at = hud_source:find("            RadarHazardPatches.draw(ui_renderer, t,", 1, true)
+    local foreground_at = hud_source:find("        RadarHudRenderer.draw_radar_frame_foreground(self,", 1, true)
+
+    check(hud_source:find('local RadarHazardPatches = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer")',
+        1, true) ~= nil, "the HUD element does not load the hazard patch layer")
+    check(hud_source:find("    local hazard_patches_active = RadarHazardPatches.is_active()" .. LF, 1, true) ~= nil
+        and hud_source:find("    if strikemap_geometry_active or navmesh_geometry_active or hazard_patches_active then"
+            .. LF, 1, true) ~= nil,
+        "a hazard patch does not split the frame while no map geometry is drawn")
+    check(hud_source:find("        elseif navmesh_geometry_active then" .. LF, 1, true) ~= nil,
+        "the live scan is drawn for a hazard patch while it is not the map geometry")
+    check(navmesh_draw_at ~= nil and hazard_draw_at ~= nil and foreground_at ~= nil
+        and navmesh_draw_at < hazard_draw_at and hazard_draw_at < foreground_at,
+        "the hazard patches are not drawn between the floor plan and the frame's foreground")
+    check(hud_source:find("                center_x, center_y, projection_radius, range, z + 2, radar_style, draw_cache.icon_scale)"
+        .. LF
+        .. LF .. "            if profile_mark then" .. LF
+        .. '                profile_mark = mod:radar_profiler_accumulate("draw_hazards", profile_mark)', 1, true) ~= nil,
+        "the hazard patches are not drawn on the map geometry's layer, or not timed on their own")
+
+    -- The profiler knows the layer's timing and its triangle count.
+    check(tracking_source:find('        "draw_hazards",' .. LF .. '        "draw_markers",', 1, true) ~= nil
+        and tracking_source:find('        "draw_geometry",' .. LF .. '        "draw_hazards",' .. LF
+            .. '        "draw_marker_project",', 1, true) ~= nil
+        and tracking_source:find('        "draw_hazard_triangles",' .. LF, 1, true) ~= nil
+        and tracking_source:find("geometry_triangles=%s hazards_ms=%s hazard_triangles=%s\",", 1, true) ~= nil,
+        "the profiler does not record the hazard patch layer")
+
+    -- The layer shares the floor plan's current floor band and floor ranges.
+    check(hazard_renderer_source:find("local CURRENT_FLOOR_HALF_DZ = 2.5", 1, true) ~= nil
+        and navmesh_renderer_source:find("local NAVMESH_CURRENT_FLOOR_HALF_DZ = 2.5", 1, true) ~= nil
+        and strikemap_geometry_source:find("local CURRENT_FLOOR_HALF_HEIGHT = 2.5", 1, true) ~= nil,
+        "the hazard patches and the floor plans disagree on the current floor band")
+    check(hazard_renderer_source:find('_clamp_range(mod:get("navmesh_range_above"), DEFAULT_RANGE_ABOVE)', 1, true) ~= nil
+        and hazard_renderer_source:find('_clamp_range(mod:get("navmesh_range_below"), DEFAULT_RANGE_BELOW)', 1, true)
+            ~= nil
+        and hazard_renderer_source:find("local OVERVIEW_RANGE = 30", 1, true) ~= nil,
+        "the hazard patches do not follow the floor ranges of the map geometry")
+    check(hazard_renderer_source:find("local FAINT_OPACITY = 0.4", 1, true) ~= nil,
+        "the faint look is not two fifths of a colour's opacity")
+    check(hazard_renderer_source:find(":hook", 1, true) == nil, "the hazard patch layer hooks the game")
+
+    -- One colour per family under that family's toggle; fire an orange, gas a green close to the Pox
+    -- Gas zones, slime an ochre between them, all translucent.
+    local FAMILIES = { "fire", "gas", "slime" }
+    local family_colors = {}
+
+    for index, family in ipairs(FAMILIES) do
+        local prefix = "radar_hazard_" .. family
+        local setting_id = "show_hazard_" .. family .. "_patches"
+        local color = color_settings.default_color(prefix)
+        local anchored = false
+
+        for _, descriptor in ipairs(color_settings.anchored_color_settings[setting_id] or {}) do
+            anchored = anchored or descriptor.prefix == prefix
+        end
+
+        family_colors[index] = color or { 0, 0, 0, 0 }
+        check(anchored, "the " .. family .. " patch colour is not under its own toggle")
+        check(type(color) == "table" and color[1] >= 40 and color[1] <= 160,
+            "the " .. family .. " patch colour is not translucent")
+        check(data_source:find('setting_id = "' .. setting_id .. '",' .. LF
+            .. '                                    type = "checkbox",' .. LF
+            .. "                                    default_value = true,", 1, true) ~= nil,
+            setting_id .. " is not a checkbox that is on by default")
+
+        for _, key in ipairs({ setting_id, setting_id .. "_tooltip", prefix .. "_color" }) do
+            for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+                local text = localization[key] and localization[key][language]
+
+                check(type(text) == "string" and text ~= "" and text ~= key, key .. " (" .. language .. "): has no text")
+            end
+        end
+    end
+
+    local fire, gas, slime = family_colors[1], family_colors[2], family_colors[3]
+    local pox_gas = color_settings.default_color("radar_navmesh_pox_gas")
+
+    check(fire[2] > fire[3] * 1.8 and fire[3] > fire[4], "the fire patches do not default to an orange")
+    check(gas[3] > gas[2] and gas[3] > gas[4], "the gas patches do not default to a green")
+    check(math.abs(gas[2] - pox_gas[2]) <= 40 and math.abs(gas[3] - pox_gas[3]) <= 40
+        and math.abs(gas[4] - pox_gas[4]) <= 40, "the gas patches do not default to a green close to the Pox Gas zones")
+    check(slime[2] > slime[3] and slime[3] > slime[4] and slime[2] < slime[3] * 1.5,
+        "the slime patches do not default to an ochre")
+
+    -- The Dreg Tox Flamer's fire is a second colour under the fire toggle: a green at the top of
+    -- its channel, at least as opaque as other fire and well apart from the two gas greens.
+    local tox_fire = color_settings.default_color("radar_hazard_tox_fire") or { 0, 0, 0, 0 }
+    local fire_prefixes = {}
+
+    for _, descriptor in ipairs(color_settings.anchored_color_settings.show_hazard_fire_patches or {}) do
+        fire_prefixes[#fire_prefixes + 1] = descriptor.prefix
+    end
+
+    check(table.concat(fire_prefixes, ",") == "radar_hazard_fire,radar_hazard_tox_fire",
+        "the fire patch toggle lists the colours " .. table.concat(fire_prefixes, ","))
+    check(tox_fire[3] == 255 and tox_fire[2] <= 80 and tox_fire[4] <= 100 and tox_fire[1] >= fire[1]
+        and tox_fire[1] <= 160,
+        "the fire of the Dreg Tox Flamer does not default to a bright, translucent green")
+    check(gas[2] - tox_fire[2] >= 60 and pox_gas[2] - tox_fire[2] >= 60 and tox_fire[3] - gas[3] >= 30
+        and tox_fire[3] - pox_gas[3] >= 30,
+        "the fire of the Dreg Tox Flamer does not default to a green well apart from the gas greens")
+
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local text = localization.radar_hazard_tox_fire_color and localization.radar_hazard_tox_fire_color[language]
+
+        check(type(text) == "string" and text ~= "" and text ~= "radar_hazard_tox_fire_color"
+            and text ~= localization.radar_hazard_fire_color[language],
+            "radar_hazard_tox_fire_color (" .. language .. "): has no text of its own")
+    end
+
+    -- A patch carries its family as an index, and the layer colours it by that index: the three
+    -- families, the Dreg Tox Flamer's fire, the Pox Gas zones and the electrified floors, with the
+    -- defaults as fallbacks.
+    local LAYER_PREFIXES = {
+        "radar_hazard_fire",
+        "radar_hazard_gas",
+        "radar_hazard_slime",
+        "radar_hazard_tox_fire",
+        "radar_navmesh_pox_gas",
+        "radar_hazard_electric_floor",
+    }
+    local asked_prefixes = ""
+    local fallbacks = ""
+
+    for index = 1, #LAYER_PREFIXES do
+        local color = color_settings.default_color(LAYER_PREFIXES[index]) or { 0, 0, 0, 0 }
+
+        asked_prefixes = asked_prefixes .. LF .. '    "' .. LAYER_PREFIXES[index] .. '",'
+        fallbacks = fallbacks .. LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
+    end
+
+    check(hazard_renderer_source:match("local FAMILY_COLOR_PREFIXES = {(.-)" .. LF .. "}") == asked_prefixes
+        and hazard_renderer_source:match("local FAMILY_FALLBACK_COLORS = {(.-)" .. LF .. "}") == fallbacks,
+        "the hazard patch layer's colours and fallbacks are not the six colour settings and their defaults")
+    check(hazard_source:find("    local FAMILY_FIRE = 1" .. LF .. "    local FAMILY_GAS = 2" .. LF
+        .. "    local FAMILY_SLIME = 3" .. LF .. "    local FAMILY_TOX_FIRE = 4" .. LF, 1, true) ~= nil
+        and pox_gas_source:find("    local HAZARD_FAMILY_POX_GAS = 5" .. LF, 1, true) ~= nil
+        and assert(io.open("Radar/scripts/mods/Radar/Radar_electric_floors.lua")):read("*a"):find(
+            "    local HAZARD_FAMILY_ELECTRIC_FLOOR = 6" .. LF, 1, true) ~= nil,
+        "a family index does not point at its colour in the hazard patch layer")
+    check(hazard_renderer_source:find("    local get_pox_gas_patches = mod.get_pox_gas_patches" .. LF, 1, true) ~= nil
+        and pox_gas_source:find("    function mod:get_pox_gas_patches()" .. LF, 1, true) ~= nil
+        and navmesh_renderer_source:find("pox_gas", 1, true) == nil
+        and strikemap_geometry_source:find("pox_gas", 1, true) == nil,
+        "the Pox Gas zones are not drawn by the hazard patch layer alone, apart from the map geometry")
+    check(pox_gas_source:find("    local CURRENT_FLOOR_HALF_DZ = 2.5" .. LF, 1, true) ~= nil,
+        "the Pox Gas zones and the hazard patch layer disagree on the current floor band")
+
+    -- Each tooltip names its sources as the game names them, and the gas one points to the Pox Gas
+    -- option with the game's own word.
+    local SOURCE_KEYS = {
+        show_hazard_fire_patches_tooltip = {
+            "loc_breed_display_name_renegade_grenadier",
+            "loc_breed_display_name_renegade_flamer",
+            "loc_breed_display_name_cultist_flamer",
+            "loc_breed_display_name_chaos_plage_ogryn",
+            "loc_grudge_marks_combustion",
+        },
+        show_hazard_gas_patches_tooltip = {
+            "loc_breed_display_name_cultist_grenadier",
+            "loc_havoc_rotten_armor_name",
+            "loc_breed_display_name_chaos_plage_ogryn",
+            "loc_grudge_marks_fuming",
+        },
+        show_hazard_slime_patches_tooltip = {
+            "loc_breed_display_name_chaos_beast_of_nurgle",
+            "loc_havoc_enemies_corrupted_name",
+            "loc_mission_name_cm_habs",
+            "loc_breed_display_name_poxwalker_spewer",
+        },
+    }
+
+    for key, source_keys in pairs(SOURCE_KEYS) do
+        for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+            local text = localization[key] and localization[key][language] or ""
+
+            for _, source_key in ipairs(source_keys) do
+                check(text:find(source_key, 1, true) ~= nil, key .. " (" .. language .. "): does not name " .. source_key)
+            end
+        end
+    end
+
+    -- A Plague Ogryn is a source only with its Blight Mark, named as the enemy with the mark in
+    -- brackets, full width in Japanese and Chinese, and without the full stop a game name may end with.
+    local previous_localize = _G.Localize
+
+    _G.Localize = function(key)
+        return tostring(key) .. "."
+    end
+
+    local stopped_localization = assert(loadfile("Radar/scripts/mods/Radar/Radar_localization.lua"))()
+
+    _G.Localize = previous_localize
+
+    for _, pair in ipairs({
+        { "show_hazard_fire_patches_tooltip", "loc_grudge_marks_combustion" },
+        { "show_hazard_gas_patches_tooltip", "loc_grudge_marks_fuming" },
+    }) do
+        for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+            local wide = language == "ja" or language == "zh-cn" or language == "zh-tw"
+            local name = "loc_breed_display_name_chaos_plage_ogryn" .. (wide and "（" or " (") .. pair[2]
+                .. (wide and "）" or ")")
+            local text = localization[pair[1]][language] or ""
+            local stopped = stopped_localization[pair[1]][language] or ""
+
+            check(text:find(name, 1, true) ~= nil and stopped:find(name, 1, true) ~= nil,
+                pair[1] .. " (" .. language .. "): does not name the Plague Ogryn with its Blight Mark in brackets")
+            check(select(2, text:gsub("loc_breed_display_name_chaos_plage_ogryn", "")) == 1,
+                pair[1] .. " (" .. language .. "): names the Plague Ogryn apart from its Blight Mark")
+        end
+    end
+
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local fire_text = localization.show_hazard_fire_patches_tooltip[language] or ""
+        local gas_text = localization.show_hazard_gas_patches_tooltip[language] or ""
+        local slime_text = localization.show_hazard_slime_patches_tooltip[language] or ""
+        local term = POX_GAS_TERM_BY_LANGUAGE[language]
+
+        check(fire_text:find(localization.show_fire_barrels[language], 1, true) ~= nil,
+            "show_hazard_fire_patches_tooltip (" .. language .. "): does not name the fire barrels as their option does")
+        check(gas_text:find(localization.show_karnak_twins[language], 1, true) ~= nil,
+            "show_hazard_gas_patches_tooltip (" .. language .. "): does not name the Karnak Twins as their option does")
+        check(gas_text:find(term, 1, true) ~= nil or gas_text:lower():find(term:lower(), 1, true) ~= nil,
+            "show_hazard_gas_patches_tooltip (" .. language .. "): does not use the game's word for Pox Gas")
+        check(slime_text:sub(-1) ~= " " and fire_text:sub(-1) ~= " " and gas_text:sub(-1) ~= " ",
+            "a hazard patch tooltip (" .. language .. ") ends without its list of sources")
+
+        -- The Pox Gas tint's tooltip sends the reader to the gas patches by their own title.
+        check((localization.show_pox_gas_floor_tooltip[language] or ""):find(
+            localization.show_hazard_gas_patches[language], 1, true) ~= nil,
+            "show_pox_gas_floor_tooltip (" .. language .. "): does not name the gas patch option")
+    end
+end
+
+-- The hazard zones are a feature module of their own: installed after the hazard patches, scanned
+-- on every scan right after the droppable block, cleared by the mission reset, drawn by the hazard
+-- patch layer, and held to the lints above. One safe hook records the Karnak Twins' mines, and a
+-- barrel's running fuse reaches its marker through the radar target.
+do
+    local zones_source = assert(io.open("Radar/scripts/mods/Radar/Radar_hazard_zones.lua")):read("*a")
+    local hazard_renderer_source =
+        assert(io.open("Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua")):read("*a")
+    local indicator_source = assert(io.open("Radar/scripts/mods/Radar/ui/Radar_pox_gas_indicator.lua")):read("*a")
+    local install_at = radar_source:find('_install("Radar/scripts/mods/Radar/Radar_hazard_zones", shared_env)', 1, true)
+    local patches_install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_hazard_patches", shared_env)', 1, true)
+    local locals = 0
+
+    for _ in zones_source:gmatch(LF .. "    local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200, "Radar_hazard_zones.lua declares " .. locals .. " top level locals; LuaJIT allows 200")
+    check_declared_aliases(zones_source, "Radar_hazard_zones.lua")
+    check_local_use_before_declaration(zones_source, "Radar_hazard_zones.lua")
+
+    check(install_at ~= nil and patches_install_at ~= nil and navmesh_install_at ~= nil
+        and patches_install_at < install_at and install_at < navmesh_install_at,
+        "the hazard zone module is not installed after the hazard patches, with the feature modules")
+    check(tracking_source:find("            _scan_hazard_patches()" .. LF .. "        end" .. LF .. LF
+        .. "        _scan_hazard_zones(droppable_scan_due)" .. LF, 1, true) ~= nil,
+        "the hazard zone scan does not run on every scan, right after the droppable block")
+    check(tracking_source:find("        _reset_hazard_zone_state()" .. LF, 1, true) ~= nil,
+        "the mission reset does not clear the hazard zones")
+
+    -- One safe hook on the projectile effects records the mines, and nothing drives the game.
+    local hooks = 0
+
+    for _ in zones_source:gmatch("mod:hook") do
+        hooks = hooks + 1
+    end
+
+    check(hooks == 1 and zones_source:find('    mod:hook_safe("ProjectileFxExtension", "start_fx", function(self, effect_type)'
+        .. LF, 1, true) ~= nil,
+        "the hazard zones do not record the mines through one safe hook on the projectile effects")
+    check(zones_source:find(":start_fx", 1, true) == nil and zones_source:find(":mark_for_deletion", 1, true) == nil
+        and zones_source:find("set_current_state", 1, true) == nil and zones_source:find(":is_active(", 1, true) == nil
+        and zones_source:find(":current_state(", 1, true) == nil,
+        "the hazard zone module calls into the game's hazards")
+    check(zones_source:match("local MINE_TEMPLATES = {(.-)" .. LF .. "    }")
+        == LF .. "        twin_grenade = true," .. LF .. "        mutator_pestilent_bauble_projectile = true,",
+        "the mines are not the Karnak Twins' and the Havoc mutator's")
+
+    -- Each hazard is read where the game keeps it, on the host and on a client.
+    for _, read in ipairs({
+        'rawget(extension, "_projectile_template")',
+        'rawget(fuse, "proximity_radius")',
+        'rawget(explosion, "radius")',
+        'rawget(fuse, "arm_time")',
+        'rawget(fuse, "fuse_time")',
+        'rawget(damage, "_arm_time")',
+        'rawget(damage, "_fuse_started")',
+        'rawget(damage, "_life_time")',
+        'rawget(damage, "_marked_for_deletion")',
+        'rawget(logic, "_active_events")',
+        'rawget(data, "dynamic_unit_spawning")',
+        'rawget(entry, "deal_damage")',
+        'rawget(entry, "start_time")',
+        'rawget(entry, "delayed_spawn_time")',
+        'rawget(entry, "initial_delayed_spawn_time")',
+        'rawget(settings, "impact_radius")',
+        'rawget(extension, "_vfx_pos")',
+        'rawget(extension, "_inner_radius")',
+        'rawget(extension, "_outer_radius")',
+        'rawget(extension, "_vortex_height")',
+        'rawget(template, "movement_speed_debuff_radius")',
+        'rawget(extension, "_current_state")',
+        'rawget(extension, "_content")',
+        'rawget(extension, "_trigger_timer")',
+        'local HAZARD_PROP_SETTINGS_PATH = "scripts/settings/hazard_prop/hazard_prop_settings"',
+        'local BOSS_SYSTEM_NAME = "boss_system"',
+        'local DANCE_BREED_NAME = "renegade_wizard"',
+        'local DANCE_FIELD_SAFE_RING = "safe_zone"',
+        'local DANCE_FIELD_CENTER = "center_position"',
+        'local DANCE_FIELD_BURNING = "should_play_damage_vfx"',
+        'local DANCE_FIELD_STOPPING = "dance_is_stopping"',
+        'local DANCE_ACTIONS_PATH = "scripts/settings/breed/breed_actions/renegade/renegade_wizard_actions"',
+        "dance.circle_settings",
+        "ring.inner_radius",
+        "ring.outer_radius",
+        "dance.anim_damage_timings",
+        "dance.anim_duration",
+        "dance.delay",
+    }) do
+        check(zones_source:find(read, 1, true) ~= nil, "the hazard zones do not read " .. read)
+    end
+
+    check(zones_source:find("    local DEFAULT_MINE_TRIGGER_RADIUS = 2" .. LF .. "    local DEFAULT_MINE_BLAST_RADIUS = 3" .. LF
+        .. "    local DEFAULT_MINE_ARM_TIME = 3" .. LF .. "    local DEFAULT_MINE_FUSE_TIME = 1" .. LF
+        .. "    local DEFAULT_STRIKE_RADIUS = 5" .. LF .. "    local DEFAULT_VORTEX_GRAB_RADIUS = 3" .. LF
+        .. "    local DEFAULT_VORTEX_PULL_RADIUS = 8" .. LF .. "    local DEFAULT_VORTEX_SLOW_RADIUS = 14" .. LF
+        .. "    local DEFAULT_VORTEX_HEIGHT = 13" .. LF
+        .. "    local DEFAULT_EXPLOSIVE_BARREL_RADIUS = 6" .. LF .. "    local DEFAULT_FIRE_BARREL_RADIUS = 5" .. LF,
+        1, true) ~= nil and zones_source:find("    local BARREL_FUSE_TIME = 3" .. LF, 1, true) ~= nil
+        and hazard_renderer_source:find("local BARREL_FUSE_TIME = 3" .. LF, 1, true) ~= nil,
+        "the hazard zones' fallbacks are not the game's values of 1.13.4")
+    check(zones_source:find("    local DEFAULT_DANCE_RING_EDGES = { 3, 8, 13.5, 19, 24.5 }" .. LF, 1, true) ~= nil
+        and zones_source:find("    local DEFAULT_DANCE_BURN_TIME = 4.8333" .. LF
+            .. "    local DEFAULT_DANCE_WAVE_TIME = 8" .. LF, 1, true) ~= nil,
+        "Rodin Karnak's dance falls back to other rings or times than the game's of 1.14.0")
+
+    -- A barrel's fuse reaches its marker through the radar target, and the HUD draws the flash the
+    -- hazard layer makes; the outline sits where the marker does.
+    check(tracking_source:find('            target.hazard_fuse_end_t = (kind == "hazard_explosive_barrel" or kind == '
+        .. '"hazard_fire_barrel")' .. LF .. "                and _hazard_barrel_fuse_end_t(unit) or nil" .. LF, 1, true)
+        ~= nil, "a barrel's radar target does not carry its running fuse")
+    check(hud_source:find("                local visual = target_visual(target, draw_cache)" .. LF .. LF
+        .. "                if target.hazard_fuse_end_t ~= nil then" .. LF
+        .. "                    visual = RadarHazardPatches.flash_marker_visual(visual, target.hazard_fuse_end_t)"
+        .. LF .. "                end" .. LF, 1, true) ~= nil,
+        "the HUD does not flash a triggered barrel's marker")
+
+    -- The HUD draws with the game's main clock; the zones and fuses are gameplay times, so the layer
+    -- asks the zone module for its time and never compares them with the time it is drawn with.
+    check(zones_source:find("    function mod:get_hazard_time()" .. LF .. "        return _safe_gameplay_time()" .. LF, 1,
+        true) ~= nil
+        and hazard_renderer_source:find("    local get_hazard_time = mod.get_hazard_time" .. LF, 1, true) ~= nil
+        and hazard_renderer_source:find("_draw_zones(ui_renderer, gui, layer, hazard_t, basis,", 1, true) ~= nil,
+        "the hazard zones are not timed in the zone module's gameplay time")
+    check(pickups_source:find("    function _hazard_prop_position(unit, extension)" .. LF, 1, true) ~= nil
+        and zones_source:find("_hazard_prop_position(barrel.unit, extension)", 1, true) ~= nil,
+        "a barrel's blast outline does not sit where its marker does")
+
+    -- The layer flashes with the Pox Gas indicator's blink curve and cuts the zones with the shared
+    -- clipper; a fill keeps half of its colour's opacity.
+    check(indicator_source:find("RadarPoxGasIndicator.warning_flash_shown = _imminent_color_shown" .. LF, 1, true) ~= nil
+        and hazard_renderer_source:find("local _flash_shown = RadarPoxGasIndicator.warning_flash_shown" .. LF, 1, true)
+            ~= nil,
+        "the hazard layer does not flash with the Pox Gas indicator's blink curve")
+    check(hazard_renderer_source:find("local ZONE_FILL_OPACITY = 0.5" .. LF, 1, true) ~= nil
+        and hazard_renderer_source:find("local ZONE_ICON_LAYER_OFFSET = 4" .. LF, 1, true) ~= nil,
+        "a zone's fill is not half of its colour's opacity, or its icon not above the frame")
+    -- A flash takes the yellow the indicator blinks with, the default of its potential danger state.
+    -- A mine is filled up to its blast outline, which its blast hurts in full out to, and a vortex's
+    -- grab zone runs on to its pull outline in a lighter band.
+    local indicator_fallbacks = indicator_source:match("local STATE_FALLBACK_COLORS = {(.-)" .. LF .. "}") or ""
+    local potential_default = indicator_fallbacks:match("{ 255, %d+, %d+, %d+ },.-{ 255, (%d+, %d+, %d+) },")
+
+    check(potential_default ~= nil
+        and hazard_renderer_source:find("local FLASH_RGB = { " .. potential_default .. " }" .. LF, 1, true) ~= nil,
+        "a flash is not the yellow of the Pox Gas indicator")
+    check(hazard_renderer_source:find("local ZONE_FILL_MODES = { FILL_UP_TO_RING, FILL_OWN_RADIUS, FILL_BAND_TO_RING, "
+        .. "FILL_OWN_RADIUS, FILL_OWN_RADIUS," .. LF .. "    FILL_AROUND_RING }" .. LF, 1, true) ~= nil,
+        "a mine is not filled up to its blast outline, a vortex's grab zone does not run on to its pull outline, "
+            .. "or a dance is not filled around its safe ring")
+    check(hazard_renderer_source:find("local ZONE_ICON_KINDS = { true, true, true, false, false, false }" .. LF, 1,
+        true) ~= nil, "the zone icons are not on the mines, the strikes and the vortices alone")
+    check(hazard_renderer_source:find('local ZONE_ICON = "content/ui/materials/icons/circumstances/placeholder"' .. LF,
+        1, true) ~= nil and hazard_renderer_source:find("local ZONE_ICONS", 1, true) == nil,
+        "the mine, strike and vortex zones do not share the warning icon")
+
+    -- One colour per hazard under its own toggle, with the layer's fallbacks equal to the defaults;
+    -- a barrel's outline takes its marker's colour.
+    local ZONE_SETTINGS = {
+        { "show_hazard_twin_mines", "radar_hazard_twin_mine" },
+        { "show_hazard_voltaic_storm", "radar_hazard_voltaic_storm" },
+        { "show_hazard_dust_vortex", "radar_hazard_dust_vortex" },
+        { "show_hazard_spillway_rings", "radar_hazard_spillway_rings", true },
+    }
+    local fallbacks = ""
+    local late_fallbacks = ""
+
+    for _, pair in ipairs(ZONE_SETTINGS) do
+        local setting_id, prefix = pair[1], pair[2]
+        local color = color_settings.default_color(prefix) or { 0, 0, 0, 0 }
+        local anchored = false
+
+        for _, descriptor in ipairs(color_settings.anchored_color_settings[setting_id] or {}) do
+            anchored = anchored or descriptor.prefix == prefix
+        end
+
+        check(anchored, "the " .. prefix .. " colour is not under its own toggle")
+        check(data_source:find('setting_id = "' .. setting_id .. '",' .. LF
+            .. '                                    type = "checkbox",' .. LF
+            .. "                                    default_value = true,", 1, true) ~= nil,
+            setting_id .. " is not a checkbox that is on by default")
+        check(zones_source:find('mod:get("' .. setting_id .. '") ~= false', 1, true) ~= nil,
+            "the hazard zones do not read " .. setting_id)
+
+        for _, key in ipairs({ setting_id .. "_tooltip", prefix .. "_color" }) do
+            for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+                local text = localization[key] and localization[key][language]
+
+                check(type(text) == "string" and text ~= "" and text ~= key, key .. " (" .. language .. "): has no text")
+            end
+        end
+
+        local fallback = LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
+
+        if pair[3] then
+            late_fallbacks = late_fallbacks .. fallback
+        else
+            fallbacks = fallbacks .. fallback
+        end
+    end
+
+    for _, kind in ipairs({ "hazard_explosive_barrel", "hazard_fire_barrel" }) do
+        local color = color_settings.default_marker_color(kind) or { 0, 0, 0, 0 }
+
+        fallbacks = fallbacks .. LF .. string.format("    { %d, %d, %d, %d },", color[1], color[2], color[3], color[4])
+    end
+
+    check(hazard_renderer_source:match("local ZONE_FALLBACK_COLORS = {(.-)" .. LF .. "}")
+        == fallbacks .. late_fallbacks,
+        "the hazard layer's zone fallbacks are not the three zone colours, the two barrel marker colours and the "
+            .. "colour of Rodin Karnak's rings")
+    check(hazard_renderer_source:find('local ZONE_MARKER_KINDS = { false, false, false, "hazard_explosive_barrel", '
+        .. '"hazard_fire_barrel", false }', 1, true) ~= nil,
+        "a barrel's outline does not take its marker's colour")
+
+    -- The storm and the vortex are titled with the game's own names, and the mine option names the
+    -- Karnak Twins as their own option does.
+    check(localization.show_hazard_voltaic_storm.en == "loc_expeditions_modifier_environment_lightning_storm"
+        and localization.show_hazard_dust_vortex.en == "loc_expeditions_modifier_environment_sand_vortex",
+        "the storm and the vortex options are not titled with the game's own names")
+
+    for _, key in ipairs({
+        "show_hazard_twin_mines",
+        "show_hazard_spillway_rings",
+        "explosive_barrel_blast_zone",
+        "explosive_barrel_blast_zone_tooltip",
+        "fire_barrel_blast_zone",
+        "fire_barrel_blast_zone_tooltip",
+        "barrel_blast_zone_triggered",
+        "barrel_blast_zone_always",
+        "hazard_zone_color_slider_tooltip",
+    }) do
+        for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+            local text = localization[key] and localization[key][language]
+
+            check(type(text) == "string" and text ~= "" and text ~= key, key .. " (" .. language .. "): has no text")
+        end
+    end
+
+    check(localization.hazard_barrel_blast_outline == nil, "the barrel blast outline still has texts in the Hazards group")
+
+    -- The blast zone hangs off each barrel marker, and tracking hands every target collection to the
+    -- zone module, so an outline follows its marker onto and off the radar.
+    check(data_source:find('_barrel_dropdown("show_explosive_barrels", "explosive_barrel_blast_zone"),', 1, true) ~= nil
+        and data_source:find('_barrel_dropdown("show_fire_barrels", "fire_barrel_blast_zone"),', 1, true) ~= nil
+        and data_source:find("hazard_barrel_blast_outline", 1, true) == nil,
+        "the blast zones do not hang off the barrel markers")
+    check(zones_source:find('    local EXPLOSIVE_BLAST_SETTING_ID = "explosive_barrel_blast_zone"' .. LF, 1, true) ~= nil
+        and zones_source:find('    local FIRE_BLAST_SETTING_ID = "fire_barrel_blast_zone"' .. LF, 1, true) ~= nil
+        and zones_source:find("    function _sync_hazard_barrel_outlines(targets, count)" .. LF, 1, true) ~= nil
+        and tracking_source:find("        _sync_hazard_barrel_outlines(targets, was_capped and max_markers or target_total)"
+            .. LF, 1, true) ~= nil,
+        "a barrel's outline does not follow its marker onto and off the radar")
+
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        check((localization.show_hazard_twin_mines_tooltip[language] or ""):find(
+            localization.show_karnak_twins[language], 1, true) ~= nil,
+            "show_hazard_twin_mines_tooltip (" .. language .. "): does not name the Karnak Twins as their option does")
+
+        for _, key in ipairs({ "explosive_barrel_blast_zone_tooltip", "fire_barrel_blast_zone_tooltip" }) do
+            local text = localization[key] and localization[key][language] or ""
+
+            check(text:find(localization.barrel_blast_zone_triggered[language], 1, true) ~= nil
+                and text:find(localization.barrel_blast_zone_always[language], 1, true) ~= nil
+                and text:find(localization.show_only_tagged_items[language], 1, true) ~= nil,
+                key .. " (" .. language .. "): does not name its two options and the tagged-items filter by their titles")
+        end
+
+        check((localization.fire_barrel_blast_zone_tooltip[language] or ""):find(
+            localization.show_hazard_fire_patches[language], 1, true) ~= nil,
+            "fire_barrel_blast_zone_tooltip (" .. language .. "): does not name the fire patch option by its title")
+    end
+end
+
+-- The electrified floors are a feature module of their own: installed after the hazard zones,
+-- scanned on every scan right after them, cleared by the mission reset, drawn by the hazard patch
+-- layer as a family of its own, and held to the lints above. The module reads the floor's own
+-- state and asks the engine about its damage volume, hooks nothing and drives nothing.
+do
+    local floors_source = assert(io.open("Radar/scripts/mods/Radar/Radar_electric_floors.lua")):read("*a")
+    local hazard_renderer_source =
+        assert(io.open("Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua")):read("*a")
+    local install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_electric_floors", shared_env)', 1, true)
+    local zones_install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_hazard_zones", shared_env)', 1, true)
+    local locals = 0
+
+    for _ in floors_source:gmatch(LF .. "    local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200, "Radar_electric_floors.lua declares " .. locals .. " top level locals; LuaJIT allows 200")
+    check_declared_aliases(floors_source, "Radar_electric_floors.lua")
+    check_local_use_before_declaration(floors_source, "Radar_electric_floors.lua")
+
+    check(install_at ~= nil and zones_install_at ~= nil and navmesh_install_at ~= nil
+        and zones_install_at < install_at and install_at < navmesh_install_at,
+        "the electric floor module is not installed after the hazard zones, with the feature modules")
+    check(tracking_source:find("        _scan_hazard_zones(droppable_scan_due)" .. LF
+        .. "        _scan_electric_floors()" .. LF, 1, true) ~= nil,
+        "the electric floor scan does not run on every scan, right after the hazard zones")
+    check(tracking_source:find("        _reset_electric_floor_state()" .. LF, 1, true) ~= nil,
+        "the mission reset does not clear the electric floors")
+
+    -- The game's own names; the floor component, its damage volume and the volume both work in,
+    -- and the floor's states. Nothing is hooked and no method of the game's floor is called.
+    check(floors_source:find('    local FLOOR_COMPONENT_NAME = "ElectricFloor"' .. LF, 1, true) ~= nil
+        and floors_source:find('    local DAMAGE_COMPONENT_NAME = "DamageVolume"' .. LF, 1, true) ~= nil
+        and floors_source:find('    local DAMAGE_VOLUME_NAME = "damage_volume"' .. LF, 1, true) ~= nil
+        and floors_source:find('    local STATE_ACTIVE = "active"' .. LF, 1, true) ~= nil
+        and floors_source:find('    local STATE_CHARGING = "charging"' .. LF, 1, true) ~= nil
+        and floors_source:find('rawget(floor.component, "_state")', 1, true) ~= nil,
+        "the electric floors are not read from the game's floor component and damage volume")
+    check(floors_source:find("mod:hook", 1, true) == nil and floors_source:find(":electric_floor_", 1, true) == nil
+        and floors_source:find(":_set_state", 1, true) == nil and floors_source:find("set_electrified", 1, true) == nil,
+        "the electric floor module hooks or drives the game's floors")
+    check(hazard_renderer_source:find("    local get_electric_floor_patches = mod.get_electric_floor_patches" .. LF, 1,
+        true) ~= nil and floors_source:find("    function mod:get_electric_floor_patches()" .. LF, 1, true) ~= nil,
+        "the hazard patch layer does not draw the electric floors")
+
+    -- One checkbox in the Hazards group, on by default, with its colour, and texts in every language.
+    local color = color_settings.default_color("radar_hazard_electric_floor") or { 0, 0, 0, 0 }
+    local anchored = false
+
+    for _, descriptor in ipairs(color_settings.anchored_color_settings.show_hazard_electric_floors or {}) do
+        anchored = anchored or descriptor.prefix == "radar_hazard_electric_floor"
+    end
+
+    check(anchored, "the electric floor colour is not under its own toggle")
+    check(color[1] > 0 and color[1] < 255 and color[4] > color[2] and color[4] > color[3],
+        "the electric floors do not default to a translucent blue")
+    check(data_source:find('setting_id = "show_hazard_electric_floors",' .. LF
+        .. '                                    type = "checkbox",' .. LF
+        .. "                                    default_value = true,", 1, true) ~= nil
+        and floors_source:find('    local SETTING_ID = "show_hazard_electric_floors"' .. LF, 1, true) ~= nil,
+        "the electric floors are not a checkbox that is on by default, read by the module")
+
+    for _, key in ipairs({ "show_hazard_electric_floors", "show_hazard_electric_floors_tooltip",
+        "radar_hazard_electric_floor_color" }) do
+        for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+            local text = localization[key] and localization[key][language]
+
+            check(type(text) == "string" and text ~= "" and text ~= key, key .. " (" .. language .. "): has no text")
+        end
     end
 end
 

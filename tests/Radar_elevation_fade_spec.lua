@@ -7,7 +7,9 @@
 -- below; unreadable or invalid settings fall back to their defaults and never divide by zero. Every
 -- target gets its height difference, a category switched off keeps its opacity, the vertical hide
 -- still drops what it dropped, exempt and infinite range targets still fade, and a pooled target
--- never keeps an earlier target's fade. The real enemy definitions map every marker kind to its
+-- never keeps an earlier target's fade. The barrel blast outlines are handed the very list the
+-- collection returns, once per collection and cut to the marker limit, so a barrel beyond the
+-- radar range has no outline. The real enemy definitions map every marker kind to its
 -- category's toggle, and the real settings menu ends Limits & filtering with the shared curve and
 -- puts each category's toggle in that category's own section, with their text in every language.
 
@@ -161,7 +163,6 @@ local function new_harness()
         KIND_TO_SETTING = {},
         RESPAWN_MARKER_KINDS = {},
         SAFEROUTE_MARKER_KINDS = {},
-        POX_GAS_MARKER_KINDS = {},
         ENEMY_RADAR_DEFINITION_BY_KIND = {},
         NEARBY_HIGHLIGHT_SETTING_BY_GROUP = {},
         CLASS = { InputService = {} },
@@ -555,6 +556,49 @@ test("cluster targets fade, and every target the marker limit keeps gets its fad
     end
 
     assert_equal(true, found_cluster, "the cluster target was cut")
+end)
+
+test("the barrel blast outlines are handed the targets the radar range and the marker limit keep", function()
+    local harness = new_harness()
+    local handed = { calls = 0 }
+
+    harness.env._sync_hazard_barrel_outlines = function(targets, count)
+        handed.calls = handed.calls + 1
+        handed.targets = targets
+        handed.count = count
+    end
+
+    harness.settings.radar_range = 40
+
+    local near = harness:unit(0)
+    local far = harness:unit(0)
+
+    near.position.x = 30
+    far.position.x = 50
+    harness:track(near, "hazard_explosive_barrel")
+    harness:track(far, "hazard_fire_barrel")
+
+    local targets, by_unit = harness:collect()
+
+    assert_equal(1, handed.calls, "collections handed over")
+    assert_equal(targets, handed.targets, "the list handed over")
+    assert_equal(#targets, handed.count, "targets handed over")
+    assert_equal("hazard_explosive_barrel", by_unit[near] and by_unit[near].kind, "the barrel within the radar range")
+    assert_nil(by_unit[far], "the barrel beyond the radar range")
+
+    -- The marker limit cuts the list before it is handed over.
+    harness.settings.max_radar_markers = 10
+
+    for i = 1, 12 do
+        harness:track(harness:unit(0), "player_teammate")
+    end
+
+    targets = harness:collect()
+
+    assert_equal(2, handed.calls, "collections handed over")
+    assert_equal(targets, handed.targets, "the list handed over under the marker limit")
+    assert_equal(10, handed.count, "targets handed over under the marker limit")
+    assert_equal(10, #targets, "the marker limit")
 end)
 
 -- --------------------------------------------------------------------------------------------

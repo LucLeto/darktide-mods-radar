@@ -278,10 +278,57 @@ _add_radar_color("map_geometry_source", "radar_navmesh", _color(80, 101, 133, 96
 _add_radar_color("map_geometry_source", "radar_navmesh_above", _color(32, 120, 150, 185), "radar_navmesh_above_color")
 _add_radar_color("map_geometry_source", "radar_navmesh_below", _color(55, 120, 98, 76), "radar_navmesh_below_color")
 
--- The tint over Live scan floor in active Pox Gas, under its own toggle. A toxic green well apart
--- from the three floor bands, at an opacity that leaves the floor and the markers readable.
+-- The Pox Gas hazard indicator, a colour per state under its toggle. Outside the gas a white
+-- warmed towards the radar outline's cream, so it sits with the rest of the HUD; a yellow inside a
+-- zone whose gas is off, a red that the yellow changes with while the gas warns, and the green of
+-- the Pox Gas zones, opaque, inside active gas.
+_add_radar_color("show_pox_gas_indicator", "pox_gas_indicator_safe", _color(255, 223, 229, 207),
+    "pox_gas_indicator_safe_color", "pox_gas_indicator_color_slider_tooltip")
+_add_radar_color("show_pox_gas_indicator", "pox_gas_indicator_potential", _color(255, 255, 205, 0),
+    "pox_gas_indicator_potential_color", "pox_gas_indicator_color_slider_tooltip")
+_add_radar_color("show_pox_gas_indicator", "pox_gas_indicator_imminent", _color(255, 255, 40, 30),
+    "pox_gas_indicator_imminent_color", "pox_gas_indicator_color_slider_tooltip")
+_add_radar_color("show_pox_gas_indicator", "pox_gas_indicator_active", _color(255, 130, 220, 40),
+    "pox_gas_indicator_active_color", "pox_gas_indicator_color_slider_tooltip")
+
+-- The Pox Gas zones on the radar floor, under their own toggle. A toxic green well apart from
+-- the three floor bands, at an opacity that leaves the floor and the markers readable; a zone
+-- whose gas only warns, or that lies on another floor, is drawn at a share of it.
 _add_radar_color("show_pox_gas_floor", "radar_navmesh_pox_gas", _color(90, 130, 220, 40),
     "radar_navmesh_pox_gas_color")
+
+-- The hazard patches, one colour per family under that family's toggle. Fire is an orange, gas a
+-- green close to the Pox Gas zones and slime an ochre, each at an opacity that leaves the floor
+-- and the markers readable; a patch on another floor is drawn at a share of it. A Dreg Tox
+-- Flamer's fire, green in the game, has a bright green of its own under the fire toggle, bluer
+-- and more opaque than either gas so the three greens read apart.
+_add_radar_color("show_hazard_fire_patches", "radar_hazard_fire", _color(110, 255, 120, 30),
+    "radar_hazard_fire_color")
+_add_radar_color("show_hazard_fire_patches", "radar_hazard_tox_fire", _color(130, 50, 255, 80),
+    "radar_hazard_tox_fire_color")
+_add_radar_color("show_hazard_gas_patches", "radar_hazard_gas", _color(100, 150, 215, 70),
+    "radar_hazard_gas_color")
+_add_radar_color("show_hazard_slime_patches", "radar_hazard_slime", _color(110, 200, 160, 50),
+    "radar_hazard_slime_color")
+
+-- An electrified floor, while its current runs, is a blue-violet like the arcs on it, apart from
+-- the sky blue of a Voltaic Storm strike, at the patches' opacity.
+_add_radar_color("show_hazard_electric_floors", "radar_hazard_electric_floor", _color(110, 120, 120, 255),
+    "radar_hazard_electric_floor_color")
+
+-- The hazard zones, one colour per hazard under its toggle; a zone's fill takes half of the
+-- colour's opacity and its outline and icon all of it. A Karnak Twins' mine is a warning red, a
+-- Voltaic Storm strike an electric blue, a Dust Vortex the sand it is made of and Rodin Karnak's
+-- rings a warp magenta, apart from every other hazard. A barrel's blast outline takes the colour
+-- of its marker instead.
+_add_radar_color("show_hazard_twin_mines", "radar_hazard_twin_mine", _color(220, 255, 45, 35),
+    "radar_hazard_twin_mine_color", "hazard_zone_color_slider_tooltip")
+_add_radar_color("show_hazard_voltaic_storm", "radar_hazard_voltaic_storm", _color(200, 80, 170, 255),
+    "radar_hazard_voltaic_storm_color", "hazard_zone_color_slider_tooltip")
+_add_radar_color("show_hazard_dust_vortex", "radar_hazard_dust_vortex", _color(200, 230, 190, 110),
+    "radar_hazard_dust_vortex_color", "hazard_zone_color_slider_tooltip")
+_add_radar_color("show_hazard_spillway_rings", "radar_hazard_spillway_rings", _color(200, 230, 60, 200),
+    "radar_hazard_spillway_rings_color", "hazard_zone_color_slider_tooltip")
 
 -- The teammate coherency layers, under the coherency toggle. The backplate behind every teammate
 -- is black, which the game gives no player, at the opacity of the game's own interaction marker
@@ -722,44 +769,6 @@ _add_marker({
     supports_highlight = true,
 })
 
--- Nurgle corals of the Pox Gas condition, one kind per phase under one dropdown, with a colour per
--- phase. A plain coral is its icon alone. A warning coral wears the objective frame in the
--- warning colour around an icon of that colour, on a backplate that stays clear. An active coral
--- sits as a dark icon on a backplate and in a frame of the active colour, so the three read
--- apart by shape before colour. The clear backplate and the dark icon are no settings.
-_add_marker({
-    kind = "hazard_pox_gas_coral",
-    anchor = "show_pox_gas_corals",
-    default = _color(255, 150, 190, 60),
-})
-_add_marker({
-    kind = "hazard_pox_gas_coral_warning",
-    anchor = "show_pox_gas_corals",
-    default = _color(255, 255, 190, 40),
-    label_prefix = "pox_gas_coral_warning_color_title",
-    label_suffix = "",
-    label_role = "pox_gas_phase",
-    tooltip = "pox_gas_coral_phase_color_slider_tooltip",
-})
-_add_marker({
-    kind = "hazard_pox_gas_coral_active",
-    default = _color(255, 16, 18, 20),
-})
-_add_default("hazard_pox_gas_coral_warning_plate", _color(0, 0, 0, 0))
-_add_default("hazard_pox_gas_coral_active_plate", _color(255, 130, 220, 40))
-marker_frame_prefix_by_kind.hazard_pox_gas_coral_warning = "hazard_pox_gas_coral_warning_marker"
-marker_plate_prefix_by_kind.hazard_pox_gas_coral_warning = "hazard_pox_gas_coral_warning_plate"
-marker_frame_prefix_by_kind.hazard_pox_gas_coral_active = "hazard_pox_gas_coral_active_plate"
-marker_plate_prefix_by_kind.hazard_pox_gas_coral_active = "hazard_pox_gas_coral_active_plate"
-_add_anchor("show_pox_gas_corals", {
-    prefix = "hazard_pox_gas_coral_active_plate",
-    default = default_by_prefix.hazard_pox_gas_coral_active_plate,
-    title_prefix = "marker_color",
-    tooltip = "pox_gas_coral_phase_color_slider_tooltip",
-    label_prefix = "pox_gas_coral_active_color_title",
-    label_suffix = "",
-    label_role = "pox_gas_phase",
-})
 _add_marker({
     kind = "pocketable_anti_rad_stimm",
     anchor = "show_anti_rad_stimm",

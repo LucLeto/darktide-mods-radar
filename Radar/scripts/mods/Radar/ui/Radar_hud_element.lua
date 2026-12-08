@@ -3,22 +3,27 @@
 -- frame and guides, the optional map geometry layer, one pooled marker widget per target
 -- (icon, backplate, overlay, title icon, vertical arrow, marked ring, radius icon), marker
 -- brackets, value or distance texts and facing chevrons, the player's centre dot, the overview
--- scale legends, the zoom factor indicator and the on-screen nearby highlight brackets. It owns
--- the static presentation of every marker kind and the rules that pick a visual for a target.
+-- scale legends, the zoom factor indicator, the Pox Gas hazard indicator and the on-screen nearby
+-- highlight brackets. It owns the static presentation of every marker kind and the rules that
+-- pick a visual for a target.
 --
 -- Loaded by DMF from the `register_hud_element` call in `Radar_tracking.lua` and returned as
 -- the `HudElementRadar` class; it is not part of `shared_env` and reaches the runtime only
 -- through `mod` methods. Drawing helpers come from `Radar_hud_renderer.lua` and
 -- `Radar_hud_widgets.lua`, map geometry from `Radar_navmesh_renderer.lua` and
--- `Radar_strikemap_geometry.lua`, default colours from `Radar_color_settings.lua`.
+-- `Radar_strikemap_geometry.lua`, hazard patches, Pox Gas zones, hazard zones, the flash of a
+-- triggered barrel's marker and the Pox Gas hazard indicator from `Radar_hazard_patch_renderer.lua`,
+-- default colours from `Radar_color_settings.lua`.
 --
 -- Layers relative to the radar's base layer are the frame (+1) and the map geometry (+2), which
 -- with the layers the frame renderer and the Strikemap lines add reach +5, brackets (+13), marker
--- icons (+14), overview legends (+30), screen highlights (+40) and the zoom indicator (+50); a
--- target's render layer is added to its bracket and icon layers. The layers a marker draws below
--- its icon, an enemy's threat flash lowest, reach down to +11, so +6 to +10 are left to markers
--- with a negative render layer, the Nurgle corals, which so stay under every other marker. The file's main
--- chunk is close to LuaJIT's limit of 200 locals, so new constants belong in existing tables.
+-- icons (+14), overview legends and the Pox Gas hazard indicator (+30 to +32), screen highlights
+-- (+40) and the zoom indicator (+50); a target's render layer is added to its bracket and icon
+-- layers. The hazard patches, the Pox Gas zones and the hazard zones are drawn on the map
+-- geometry's own layer, after its fills, and the hazard zone icons on +7 over their dark outlines
+-- on +6. The layers a marker draws below its icon, an enemy's threat flash lowest, reach down to
+-- +11, and +8 to +10 are unused. The file's main chunk is close to LuaJIT's limit of 200 locals, so
+-- new constants belong in existing tables.
 -- classmod: HudElementRadar
 -- author: LucLeto
 local mod = get_mod("Radar")
@@ -31,6 +36,7 @@ local RadarHudRenderer = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_hud_re
 local RadarHudWidgets = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_hud_widgets")
 local RadarNavmesh = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_navmesh_renderer")
 local RadarStrikemapGeometry = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_strikemap_geometry")
+local RadarHazardPatches = mod:io_dofile("Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer")
 local RadarColorSettings = mod:io_dofile("Radar/scripts/mods/Radar/Radar_color_settings")
 local Color = Color
 local Vector3 = Vector3
@@ -229,9 +235,6 @@ local OBJECTIVE_ICON_SIZE_BY_KIND = {
     -- SafeRoute draws its icon at 28 px in its 52 px frame; the same share of this one.
     saferoute_safe = 14,
     saferoute_wrong = 14,
-    -- The coral art fills its own box, like the parasite's, but has to stay readable on a filled plate.
-    hazard_pox_gas_coral_warning = 10,
-    hazard_pox_gas_coral_active = 10,
 }
 --- Fallback colours used until the configured colours are available.
 local RADAR_OUTLINE_WIDGET_COLOR = { 255, 213, 226, 206 }
@@ -559,33 +562,6 @@ local PRESENTATIONS = {
         icon = "content/ui/materials/hud/interactions/icons/barrel_explosive",
         color = _widget_color(255, 255, 110, 0),
         size = 14,
-    },
-    -- A Nurgle coral by the phase of its Pox Gas. Dormant or unread, the icon alone; warning,
-    -- the icon in the hollow frame; active, a dark icon on the filled plate in the frame. The
-    -- plate and frame colours come from the kind's own colours, so the shapes differ, not
-    -- only the colours.
-    hazard_pox_gas_coral = {
-        icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
-        color = _widget_color(255, 150, 190, 60),
-        size = 14,
-    },
-    hazard_pox_gas_coral_warning = {
-        icon = OBJECTIVE_FRAME_ICON,
-        plate_icon = OBJECTIVE_PLATE_ICON,
-        overlay_icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
-        color = _widget_color(255, 255, 190, 40),
-        size = OBJECTIVE_FRAME_SIZE,
-        background_base_size = OBJECTIVE_FRAME_SIZE,
-        overlay_base_size = OBJECTIVE_ICON_SIZE_BY_KIND.hazard_pox_gas_coral_warning,
-    },
-    hazard_pox_gas_coral_active = {
-        icon = OBJECTIVE_FRAME_ICON,
-        plate_icon = OBJECTIVE_PLATE_ICON,
-        overlay_icon = "content/ui/materials/icons/circumstances/nurgle_manifestation_01",
-        color = _widget_color(255, 16, 18, 20),
-        size = OBJECTIVE_FRAME_SIZE,
-        background_base_size = OBJECTIVE_FRAME_SIZE,
-        overlay_base_size = OBJECTIVE_ICON_SIZE_BY_KIND.hazard_pox_gas_coral_active,
     },
     pickup_unknown = {
         icon = "content/ui/materials/icons/traits/empty",
@@ -969,7 +945,11 @@ local _draw_cache = {
 }
 --- Scratch tables reused by the text draws and the centre dot visual, so drawing text allocates nothing.
 -- `accent_color` holds the faded colour of the brackets and facing chevron of a marker that fades
--- with its height difference, so a shared colour is never changed.
+-- with its height difference, so a shared colour is never changed. `boxes` lists what a draw put
+-- beside the radar, the two overview legends and the zoom indicator, four numbers each (left,
+-- top, right, bottom), for the Pox Gas hazard indicator to keep clear of; `box_count` says how
+-- many of them the running draw has. A box is a pixel wider on every side than its exact place,
+-- since texts and arrows are drawn on whole pixels.
 local _marker_value_text_scratch = {
     position = { 0, 0, 0 },
     size = { 0, 0 },
@@ -982,6 +962,8 @@ local _overview_scale_text_scratch = {
     size = { 0, 0 },
     color = { 255, 213, 226, 206 },
     options = {},
+    boxes = {},
+    box_count = 0,
 }
 local _self_visual = {
     icon = DEFAULT_INTERACTION_ICON,
@@ -1844,6 +1826,7 @@ local function _apply_overview_scale_icon(style, center_x, center_y, z, icon_siz
 end
 
 --- Draws the overview scale legends (the range in metres with arrows) below and beside the overview radar.
+-- The space each legend takes, its text with both arrows, is noted in the scratch `boxes`.
 local function _draw_overview_scale_overlay(self, ui_renderer, x, y, z, radar_size, radar_range)
     if not (mod.is_overview_mode_active and mod:is_overview_mode_active()) or mod:get("show_scale_legends") == false then
         return
@@ -1864,6 +1847,18 @@ local function _draw_overview_scale_overlay(self, ui_renderer, x, y, z, radar_si
     local x_text_center_y = y + radar_size + outside_gap + text_box_height * 0.5
     local y_text_center_x = x - outside_gap - math_max(text_box_width, icon_size) * 0.5
     local legend_color = _overview_scale_text_scratch.color
+    local boxes = _overview_scale_text_scratch.boxes
+    local arrow_reach = gap + icon_size
+
+    boxes[1] = center_x - text_box_width * 0.5 - arrow_reach - 1
+    boxes[2] = x_text_center_y - math_max(text_box_height, icon_size) * 0.5 - 1
+    boxes[3] = center_x + text_box_width * 0.5 + arrow_reach + 1
+    boxes[4] = x_text_center_y + math_max(text_box_height, icon_size) * 0.5 + 1
+    boxes[5] = y_text_center_x - math_max(text_box_width, icon_size) * 0.5 - 1
+    boxes[6] = center_y - text_box_height * 0.5 - arrow_reach - 1
+    boxes[7] = y_text_center_x + math_max(text_box_width, icon_size) * 0.5 + 1
+    boxes[8] = center_y + text_box_height * 0.5 + arrow_reach + 1
+    _overview_scale_text_scratch.box_count = 2
 
     content.normal_zoom_icon = nil
 
@@ -4072,15 +4067,18 @@ end
 -- Draws the frame with the map geometry layer between its background and foreground when a
 -- geometry source is active, the centre dot, every target up to the marker limit (each
 -- projected onto the radar, given a visual, brackets, a pooled widget, value texts and, with a
--- heading, a facing chevron), the overview legends, the zoom indicator and the screen
--- highlights, and finally clears the widgets left over from the previous frame. The chevron
--- comes last, so it can keep clear of everything its marker drew; the brackets, the coherency
--- or threat frame, the vertical arrow and the texts. When the snapshot's Radar player revision
--- changes, every unit's coherency and threat states start over, so a new source never flashes a
--- change; the threat states are also swept, at each draw cache refresh, of enemies not drawn for
--- more than a second, so dead and departed enemies are not kept for the mission. While
--- profiling, each of those steps is timed through `mod:radar_profiler_lap`; the frame and the
--- map geometry are timed apart, and each marker's projection, visual, brackets and chevron,
+-- heading, a facing chevron), the overview legends, the zoom indicator, the Pox Gas hazard
+-- indicator and the screen highlights, and finally clears the widgets left over from the
+-- previous frame. Hazard patches, Pox Gas zones and hazard zones are drawn after the map geometry
+-- layer, and split the frame the same way while no geometry source is active. A barrel whose fuse
+-- runs is drawn with the flashing visual of the hazard layer. The chevron comes last, so
+-- it can keep clear of everything its marker drew; the brackets, the coherency or threat frame,
+-- the vertical arrow and the texts. When the snapshot's Radar player revision changes, every
+-- unit's coherency and threat states start over, so a new source never flashes a change; the
+-- threat states are also swept, at each draw cache refresh, of enemies not drawn for more than a
+-- second, so dead and departed enemies are not kept for the mission. While profiling, each of
+-- those steps is timed through `mod:radar_profiler_lap`; the frame, the map geometry and the
+-- hazard patches are timed apart, and each marker's projection, visual, brackets and chevron,
 -- widget update, widget draw and texts are added up over all markers through
 -- `mod:radar_profiler_accumulate`.
 -- tab: self HUD element
@@ -4162,12 +4160,13 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
 
     local strikemap_geometry_active = RadarStrikemapGeometry.is_active(t)
     local navmesh_geometry_active = RadarNavmesh.is_active(strikemap_geometry_active)
+    local hazard_patches_active = RadarHazardPatches.is_active()
 
     if profile_mark then
         profile_mark = mod:radar_profiler_lap("draw_layout", profile_mark)
     end
 
-    if strikemap_geometry_active or navmesh_geometry_active then
+    if strikemap_geometry_active or navmesh_geometry_active or hazard_patches_active then
         RadarHudRenderer.draw_radar_frame_background(self, ui_renderer, x, y, z + 1, size, projection_rotation)
 
         if profile_mark then
@@ -4177,13 +4176,22 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
         if strikemap_geometry_active then
             RadarStrikemapGeometry.draw(ui_renderer, snapshot, center_x, center_y, z + 2,
                 projection_radius, range, projection_rotation, radar_style, t)
-        else
+        elseif navmesh_geometry_active then
             RadarNavmesh.draw(ui_renderer, t, snapshot and snapshot.player_position, projection_rotation,
                 center_x, center_y, projection_radius, range, z + 2, player_revision)
         end
 
-        if profile_mark then
+        if profile_mark and (strikemap_geometry_active or navmesh_geometry_active) then
             profile_mark = mod:radar_profiler_accumulate("draw_geometry", profile_mark)
+        end
+
+        if hazard_patches_active then
+            RadarHazardPatches.draw(ui_renderer, t, snapshot and snapshot.player_position, projection_rotation,
+                center_x, center_y, projection_radius, range, z + 2, radar_style, draw_cache.icon_scale)
+
+            if profile_mark then
+                profile_mark = mod:radar_profiler_accumulate("draw_hazards", profile_mark)
+            end
         end
 
         RadarHudRenderer.draw_radar_frame_foreground(self, ui_renderer, x, y, z + 1, size, projection_rotation)
@@ -4266,6 +4274,11 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
 
             if px and py then
                 local visual = target_visual(target, draw_cache)
+
+                if target.hazard_fuse_end_t ~= nil then
+                    visual = RadarHazardPatches.flash_marker_visual(visual, target.hazard_fuse_end_t)
+                end
+
                 local marker_size, bracket_size = target_marker_sizes(target, visual, draw_cache)
                 local radius_icon_size = visual and visual.radius_icon and
                     target_radius_icon_size(target, visual, projection_radius, range, px, py, radar_style) or nil
@@ -4466,6 +4479,8 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
         profile_mark = mod:radar_profiler_lap("draw_markers", profile_mark)
     end
 
+    _overview_scale_text_scratch.box_count = 0
+
     _draw_overview_scale_overlay(
         self,
         ui_renderer,
@@ -4513,6 +4528,15 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
         toast_x = math_clamp(toast_x, 0, math_max(0, ui_width - box_width))
         toast_y = math_clamp(toast_y, 0, math_max(0, ui_height - box_height))
 
+        local boxes = _overview_scale_text_scratch.boxes
+        local box_index = _overview_scale_text_scratch.box_count * 4
+
+        boxes[box_index + 1] = toast_x - 1
+        boxes[box_index + 2] = toast_y - 1
+        boxes[box_index + 3] = toast_x + box_width + 1
+        boxes[box_index + 4] = toast_y + box_height + 1
+        _overview_scale_text_scratch.box_count = _overview_scale_text_scratch.box_count + 1
+
         local zoom_color = _overview_scale_text_scratch.color
 
         if _current_radar_style() == "auspex" then
@@ -4555,6 +4579,9 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
         _draw_overview_scale_text(ui_renderer, normal_zoom_text, text_center_x, toast_center_y, z + 51, font_size,
             zoom_color)
     end
+
+    RadarHazardPatches.draw_pox_gas_indicator(ui_renderer, t, x, y, size, z + 30, radar_style,
+        _overview_scale_text_scratch.boxes, _overview_scale_text_scratch.box_count)
 
     if profile_mark then
         profile_mark = mod:radar_profiler_lap("draw_overlays", profile_mark)
