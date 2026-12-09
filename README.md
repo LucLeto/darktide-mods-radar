@@ -1367,6 +1367,12 @@ These markers are driven by expedition navigation data rather than standard pick
 | <img src="doc/img/pickup_stolen_rations.png"  width="80" alt="Stolen Rations icon marker" /> | Stolen Rations, Icon mode | Green crate icon shared by both sizes. |
 | <img src="doc/img/saints_grudge_shrine.png"  width="80" alt="Shrine of Saint Messelina marker" /> | Shrines of Saint Messelina | Gold horde mission icon marker for the shrines of the Defend the Faithful live event, where the game placed each shrine. |
 
+<p>
+  <img src="doc/img/radar_saints_grudge_shrine_area.gif" width="320" alt="A Shrine of Saint Messelina with its gold Zeal Of The Faithful area cut to the floor around walls and pillars while its boss fights inside it, then the shrine, the boss and the area gone from the radar" />
+</p>
+
+The end of a shrine's fight, with the default colors: the **Zeal Of The Faithful area** in gold around the shrine, cut to the floor around its walls and pillars, and the boss its prayer brought fighting inside it. Once the boss is dead, the shrine and its area leave the radar.
+
 ### Respawn Markers
 
 These markers only appear while the [Respawn Rewind](#respawn-rewind) mod is installed, enabled and publishing the corresponding marker. They use Darktide's respawn point glyph (`U+E005`) and run-back point glyph (`U+E007`). The default colors start from the colors Respawn Rewind uses for its own markers, and from then on they are ordinary Radar color settings.
