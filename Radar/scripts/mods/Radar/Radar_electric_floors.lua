@@ -473,7 +473,7 @@ return function(env)
 
     --- The volume reader and the footprint sampler, shared with the Defend the Faithful shrine areas.
     -- `Radar_events.lua` samples the area a shrine grants its buff in the same way, from a record
-    -- shaped like a floor's footprint part: `unit`, `volume_name`, `rects`, `rect_count`, the bounds,
+    -- shaped like a floor's footprint part, with `unit`, `volume_name`, `rects`, `rect_count`, the bounds,
     -- `height`, `sample_z`, `col0`, `col1`, `row1`, `next_row`, `footprint_done`, `open`, `next_open`,
     -- `open_count` and `cells`, and `nav_world`, `nav_above` and `nav_below` to keep only the cells
     -- that hold navmesh. Both raise when the engine refuses a call, so they run inside `pcall`.

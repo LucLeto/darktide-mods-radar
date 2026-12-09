@@ -755,7 +755,7 @@ return function(env)
         return _saints_grudge_shrine_areas, _saints_grudge_shrine_area_count
     end
 
-    --- Returns whether a shrine target can get a nearby highlight: only while a player can pray there.
+    --- Returns whether a shrine target can get a nearby highlight, true only while a player can pray there.
     -- tab: target radar target of the shrine kind
     -- treturn: bool
     function _saints_grudge_shrine_highlightable(target)

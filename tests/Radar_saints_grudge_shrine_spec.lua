@@ -88,7 +88,7 @@ local function level_instance_manager(instances)
     return manager
 end
 
---- The interactee extension of a unit, reduced to what the scan asks: its description and state.
+--- The interactee extension of a unit, reduced to what the scan asks, its description and state.
 -- The state follows the game's `InteracteeExtension`, where using it once also makes it inactive.
 -- string: description interaction description
 local function interactee(description)
@@ -121,8 +121,8 @@ end
 -- volumes are boxes the fake `Unit` answers for, its points the bottom corners as the engine gives
 -- them, and `samples` counts every inside test. With a `nav` option the nav mesh manager holds a
 -- nav world whose floor height at a point `nav.floor(x, y)` gives (nil for none), and `nav_asks`
--- counts the game's `GwNavQueries.triangle_from_position` calls, which answer like the game's: the
--- floor's height when it lies from `below` under the point to `above` over it. The local player's
+-- counts the game's `GwNavQueries.triangle_from_position` calls, which answer like the game's, with
+-- the floor's height when it lies from `below` under the point to `above` over it. The local player's
 -- unit carries a buff extension that reads `player.stacks` for the shrine's done buff.
 -- ?tab: options `settings`, `manager` (false for no level instance manager), `no_interactee_system`,
 --   `nav` (`floor` and `refuse`)
@@ -885,7 +885,7 @@ end)
 -- ------------------------------------------------------------------------------------------
 
 --- The floor under `AREA_BOX`, whose volume a player's feet, lifted 0.1 m, are inside from 8.9 m to
--- 14.9 m: the shrine's floor at 10 m to x = 95, a step down to 8.95 m (still in) and one to 8.85 m
+-- 14.9 m. It holds the shrine's floor at 10 m to x = 95, a step down to 8.95 m (still in) and one to 8.85 m
 -- (below), a ledge at 14.85 m (in) and one at 14.95 m (above), and a wall from x = 100.
 local function area_floor(x)
     if x < 95 then

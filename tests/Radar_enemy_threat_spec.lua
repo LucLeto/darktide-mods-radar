@@ -30,7 +30,7 @@ local BACKPLATE_COLOR = { 200, 120, 5, 6 }
 local FLASH_COLOR = { 190, 255, 40, 30 }
 local GUNNER = "enemy_renegade_gunner"
 --- The game's filled disc behind enemy markers, which fills Rodin Karnak's skull, and what the
--- game's textures measure: the disc spans 46.4 of its 128 texels, and in the 124 texels of Rodin
+-- game's textures measure; the disc spans 46.4 of its 128 texels, and in the 124 texels of Rodin
 -- Karnak's emblem the skull cut out of it reaches 34.8 texels from the middle and the solid ring
 -- around the skull 46.5.
 local ENEMY_BACKGROUND_DISC = "content/ui/materials/hud/interactions/icons/default"
