@@ -771,6 +771,7 @@ test("every marker kind fades with its own category's toggle", function()
         enemy_monstrosity = "elevation_fade_enemy_boss",
         enemy_captain = "elevation_fade_enemy_boss",
         enemy_karnak_twin = "elevation_fade_enemy_boss",
+        enemy_rodin_karnak = "elevation_fade_enemy_boss",
         pickup_unknown = "elevation_fade_common_pickups",
         crate_unknown = "elevation_fade_common_pickups",
         pickup_ammo = "elevation_fade_common_pickups",

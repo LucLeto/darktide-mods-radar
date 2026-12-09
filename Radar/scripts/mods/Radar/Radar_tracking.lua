@@ -419,12 +419,14 @@ return function(env)
     -- Marker kind enablement and range
     -- ----------------------------------------------------------------------------
 
-    --- Returns whether a kind follows the boss marker range setting (monstrosities, captains, Karnak twins).
+    --- Returns whether a kind follows the boss marker range setting.
+    -- Monstrosities, captains, Karnak twins and Rodin Karnak do.
     -- treturn: bool
     function _is_boss_marker_kind(kind)
         return kind == "enemy_monstrosity"
             or kind == "enemy_captain"
             or kind == "enemy_karnak_twin"
+            or kind == "enemy_rodin_karnak"
     end
 
     --- Returns whether a kind is shown at any distance and on any floor.

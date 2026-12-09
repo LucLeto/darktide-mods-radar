@@ -33,10 +33,11 @@ local MAX_RADAR_MARKERS = 301
 -- The marker definition's other two layers, the marked ring (a texture with material values) and
 -- the glyph (a text pass), are left to `UIWidget.draw`. A teammate's coherency frame and an enemy's
 -- threat frame, each with its flash, are only in the second list, which a widget is drawn from
--- while it shows a frame, so every other marker loops over the six layers it can have.
+-- while it shows a frame, so every other marker loops over the seven layers it can have.
 local MARKER_TEXTURE_LAYERS = {
     "radius_icon",
     "plate_icon",
+    "fill_icon",
     "icon",
     "overlay_icon",
     "title_icon",
@@ -48,6 +49,7 @@ local MARKER_COHERENCY_TEXTURE_LAYERS = {
     "flash_icon",
     "plate_icon",
     "ring_icon",
+    "fill_icon",
     "icon",
     "overlay_icon",
     "title_icon",
@@ -115,6 +117,9 @@ local WidgetVisibility = {
     end,
     has_ring_icon = function(content)
         return content.ring_icon ~= nil and content.ring_icon ~= ""
+    end,
+    has_fill_icon = function(content)
+        return content.fill_icon ~= nil and content.fill_icon ~= ""
     end,
     has_flash_icon = function(content)
         return content.flash_icon ~= nil and content.flash_icon ~= ""
@@ -310,11 +315,12 @@ end
 
 --- Builds the widget definition shared by every pooled radar marker.
 -- Passes are listed bottom to top by layer offset; radius icon, flash, marked ring, backplate,
--- ring, base icon or glyph, overlay icon, title icon and vertical arrow. The backplate sits below
+-- ring, fill, base icon or glyph, overlay icon, title icon and vertical arrow. The backplate sits below
 -- the base icon and only draws for markers that name one, so enemy markers, which build
 -- their own background into the base icon, are unaffected unless their category shows threat
 -- awareness. The flash and the ring are the teammate coherency and enemy threat layers, drawn
--- below the base icon as well.
+-- below the base icon as well. The fill sits right below the base icon and colours what an
+-- emblem's art cuts out, such as Rodin Karnak's skull.
 -- treturn: tab widget definition
 local function _marker_definition()
     return UIWidget.create_definition({
@@ -391,6 +397,19 @@ local function _marker_definition()
                 color = _white_widget_color(),
             },
             visibility_function = WidgetVisibility.has_ring_icon,
+        },
+        {
+            pass_type = "texture",
+            value_id = "fill_icon",
+            style_id = "fill_icon",
+            style = {
+                vertical_alignment = "top",
+                horizontal_alignment = "left",
+                offset = { 0, 0, 9 },
+                size = { 16, 16 },
+                color = _white_widget_color(),
+            },
+            visibility_function = WidgetVisibility.has_fill_icon,
         },
         {
             pass_type = "texture",
@@ -512,6 +531,7 @@ local function _clear_marker_widget(widget)
     widget.content.glyph_icon = ""
     widget.content.plate_icon = nil
     widget.content.ring_icon = nil
+    widget.content.fill_icon = nil
     widget.content.overlay_icon = nil
     widget.content.title_icon = nil
     widget.content.arrow_icon = nil

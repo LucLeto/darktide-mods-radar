@@ -1951,6 +1951,149 @@ do
 end
 
 -- --------------------------------------------------------------------------------------------
+-- Rodin Karnak, Prophet of Decay, a boss with a setting of his own and every shared boss setting.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local KARNAK_KIND = "enemy_rodin_karnak"
+    local KARNAK_SETTING_ID = "show_rodin_karnak"
+    local KARNAK_NAME_KEY = "loc_breed_display_name_renegade_wizard_spillway"
+    local KARNAK_ICON = "content/ui/materials/icons/circumstances/six_one_01"
+    local TWINS_KIND = "enemy_karnak_twin"
+    local karnak_kind = env._classify_enemy_from_breed("renegade_wizard")
+
+    check(karnak_kind == KARNAK_KIND and env.MONSTROSITY_BREEDS.renegade_wizard == nil,
+        "Rodin Karnak's breed is classified as " .. tostring(karnak_kind))
+    check(env._classify_enemy_from_breed("chaos_beast_of_nurgle") == "enemy_monstrosity"
+        and env._classify_enemy_from_breed("chaos_daemonhost") == "enemy_daemonhost"
+        and env._classify_enemy_from_breed("renegade_captain") == "enemy_captain"
+        and env._classify_enemy_from_breed("renegade_twin_captain") == TWINS_KIND,
+        "giving Rodin Karnak a kind of his own moved another boss")
+    check(env.KIND_TO_SETTING[KARNAK_KIND] == KARNAK_SETTING_ID,
+        KARNAK_KIND .. ": is shown by " .. tostring(env.KIND_TO_SETTING[KARNAK_KIND]))
+    check(mod:get_target_selection_priority(KARNAK_KIND) == mod:get_target_selection_priority(TWINS_KIND)
+        and mod:get_target_render_layer(KARNAK_KIND) == mod:get_target_render_layer(TWINS_KIND)
+        and mod:get_elevation_fade_setting(KARNAK_KIND) == "elevation_fade_enemy_boss"
+        and mod:get_marker_scale_group(KARNAK_KIND) == "enemies_group",
+        "Rodin Karnak is not ranked, layered, grouped and faded like the other bosses")
+    check(color_settings.marker_prefix_by_kind[KARNAK_KIND] == "enemy_boss_marker"
+        and color_settings.marker_background_prefix_by_kind[KARNAK_KIND] == "enemy_boss_background",
+        "Rodin Karnak does not take the boss colours")
+    check(color_settings.marker_fill_prefix_by_kind[KARNAK_KIND] == "enemy_rodin_karnak_skull"
+        and color_settings.marker_frame_prefix_by_kind[KARNAK_KIND] == nil
+        and color_settings.marker_plate_prefix_by_kind[KARNAK_KIND] == nil,
+        "Rodin Karnak's skull has no colour of its own, or his emblem left the boss colour")
+
+    -- The runtime reads his skull from its own setting, white until it is saved, and no other kind's.
+    local skull = mod:get_marker_fill_color(KARNAK_KIND) or {}
+    local skull_default = { skull[1], skull[2], skull[3], skull[4] }
+
+    settings_store.enemy_rodin_karnak_skull_color = { 255, 7, 8, 9 }
+    mod:invalidate_radar_color_cache()
+
+    local skull_saved = mod:get_marker_fill_color(KARNAK_KIND) or {}
+
+    check(skull_default[1] == 255 and skull_default[2] == 255 and skull_default[3] == 255 and skull_default[4] == 255
+        and skull_saved[2] == 7 and skull_saved[4] == 9
+        and mod:get_marker_fill_color(TWINS_KIND) == nil and mod:get_marker_color(KARNAK_KIND)[2] ~= 7,
+        "Rodin Karnak's skull does not follow its own setting, white until saved")
+
+    settings_store.enemy_rodin_karnak_skull_color = nil
+    mod:invalidate_radar_color_cache()
+
+    -- Every shared boss setting reaches him.
+    local boss_settings = {
+        show_enemy_boss_threat = true,
+        show_enemy_boss_facing = true,
+        show_enemy_boss_vertical_arrows = true,
+        enemy_boss_icon_scale = 150,
+    }
+    local saved = {}
+
+    for setting_id, value in pairs(boss_settings) do
+        saved[setting_id] = settings_store[setting_id]
+        settings_store[setting_id] = value
+    end
+
+    check(mod:show_enemy_threat(KARNAK_KIND) and mod:show_enemy_facing(KARNAK_KIND)
+        and mod:show_enemy_vertical_arrows(KARNAK_KIND)
+        and mod:get_enemy_category_scale_factor(KARNAK_KIND) == 1.5,
+        "Rodin Karnak does not follow the boss settings")
+
+    for setting_id in pairs(boss_settings) do
+        settings_store[setting_id] = saved[setting_id]
+    end
+
+    -- The HUD's boss checks name him, it draws him by his kind alone, and his dropdown previews his emblem.
+    for _, name in ipairs({ "_is_boss_enemy_kind", "_is_boss_distance_text_kind" }) do
+        local body = hud_source:match("local function " .. name .. "%(kind%)(.-)" .. LF .. "end" .. LF) or ""
+
+        check(body:find('kind == "' .. KARNAK_KIND .. '"', 1, true) ~= nil, name .. " leaves out Rodin Karnak")
+    end
+
+    local preview = LF .. '        icon = "' .. KARNAK_ICON .. '"'
+
+    check(hud_source:find("    renegade_wizard = {", 1, true) == nil,
+        "the HUD still keys a presentation by breed")
+    check(hud_source:find("    " .. KARNAK_KIND .. " = {" .. preview, 1, true) ~= nil
+        and data_source:find("    " .. KARNAK_SETTING_ID .. " = {" .. preview, 1, true) ~= nil,
+        "Rodin Karnak's dropdown does not preview the emblem his marker draws")
+
+    -- His skull is filled with the disc every enemy background draws, so the disc is loaded
+    -- wherever enemies are drawn.
+    local disc = definitions_source:match('local ENEMY_RADAR_BACKGROUND_ICON = "([^"]+)"')
+    local presentation = hud_source:match(LF .. "    " .. KARNAK_KIND .. " = {(.-)" .. LF .. "    },") or ""
+
+    check(disc ~= nil and presentation:find('fill_icon = "' .. disc .. '"', 1, true) ~= nil,
+        "Rodin Karnak's skull is not filled with the disc of the enemy backgrounds")
+
+    -- His surname as each language writes it in his tooltip, which names him as the game does.
+    local surnames = {
+        en = "Karnak", fr = "Karnak", de = "Karnak", it = "Karnak", es = "Karnak", pl = "Karnaka",
+        ["pt-br"] = "Karnak", ru = "Карнака", ja = "カルナック", ko = "카르낙", ["zh-cn"] = "卡纳克",
+        ["zh-tw"] = "卡納克",
+    }
+
+    local text_names = { KARNAK_SETTING_ID .. "_tooltip", "enemy_rodin_karnak_skull_color",
+        "enemy_rodin_karnak_skull_color_slider_tooltip" }
+
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local label = (localization[KARNAK_SETTING_ID] or {})[language]
+        local tooltip = (localization[KARNAK_SETTING_ID .. "_tooltip"] or {})[language]
+        local skull_title = (localization.enemy_rodin_karnak_skull_color or {})[language]
+        local skull_tooltip = (localization.enemy_rodin_karnak_skull_color_slider_tooltip or {})[language]
+        local surname = surnames[language]
+
+        check(label == KARNAK_NAME_KEY,
+            KARNAK_SETTING_ID .. " (" .. language .. "): does not name him as the game does")
+        check(type(tooltip) == "string" and tooltip ~= "" and tooltip ~= KARNAK_SETTING_ID .. "_tooltip",
+            KARNAK_SETTING_ID .. "_tooltip (" .. language .. "): has no text")
+
+        -- Indexed, not by pairs, so a text missing in one language is checked too.
+        local texts = { tooltip, skull_title, skull_tooltip }
+
+        for i = 1, 3 do
+            local text = texts[i]
+
+            check(surname ~= nil and type(text) == "string" and text:find(surname, 1, true) ~= nil,
+                text_names[i] .. " (" .. language .. "): does not contain " .. tostring(surname))
+        end
+
+        -- The skull colour's tooltip names the Scab colour it starts as and the boss colour the emblem
+        -- keeps by their titles, past their first letter.
+        for _, color_id in ipairs({ "enemy_scab_color", "enemy_boss_marker_color" }) do
+            local title = (localization[color_id] or {})[language] or ""
+            local first_byte = title:byte(1) or 0
+            local rest = title:sub((first_byte >= 240 and 4 or first_byte >= 224 and 3
+                or first_byte >= 192 and 2 or 1) + 1)
+
+            check(type(skull_tooltip) == "string" and rest ~= "" and skull_tooltip:find(rest, 1, true) ~= nil,
+                "enemy_rodin_karnak_skull_color_slider_tooltip (" .. language .. "): does not name " .. color_id)
+        end
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
 -- Pox Gas: a hazard indicator beside the radar and zones on its floor, and no marker kind.
 -- --------------------------------------------------------------------------------------------
 

@@ -346,6 +346,9 @@ check(shows("show_enemy_chaos_armored_hound", "marked_icon", "enemy_armored_houn
 check(shows("show_enemy_chaos_poxwalker_spewer", "marked_icon", "enemy_poxwalker_spewer_marker_color")
     and shows("show_enemy_chaos_poxwalker_spewer", "icon_only", "enemy_poxwalker_spewer_marker_color"),
     "the Poxwalker Spewer colour is hidden while the Spewer is shown")
+check(shows("show_rodin_karnak", "icon", "enemy_rodin_karnak_skull_color")
+    and not shows("show_rodin_karnak", "off", "enemy_rodin_karnak_skull_color"),
+    "Rodin Karnak's skull colour is not shown only while he is")
 
 -- The Poxwalker Spewer follows the Poxburster among the Specialists, shown as an icon by default,
 -- in a colour of its own that starts as the Tox colour.
@@ -365,6 +368,47 @@ do
     check(same_color((widget_by_id.enemy_poxwalker_spewer_marker_color or {}).default_value,
         ColorSettings.default_color("enemy_tox_marker")),
         "the Poxwalker Spewer colour does not start as the Tox colour")
+end
+
+-- Rodin Karnak follows the Karnak Twins among the Bosses as an Icon / Off dropdown shown by default,
+-- his emblem in the boss colour the other bosses share, which he does not own. He owns one colour,
+-- his skull's, which starts as the Scab colour's white.
+do
+    local bosses = (widget_by_id.enemy_bosses_group or {}).sub_widgets or {}
+    local follows_twins = false
+
+    for i = 2, #bosses do
+        if bosses[i].setting_id == "show_rodin_karnak" then
+            follows_twins = bosses[i - 1].setting_id == "show_karnak_twins"
+        end
+    end
+
+    local karnak = widget_by_id.show_rodin_karnak or {}
+    local karnak_icon = option_of("show_rodin_karnak", "icon") or {}
+
+    check(parent_id("show_rodin_karnak") == "enemy_bosses_group" and follows_twins
+        and karnak.type == "dropdown" and karnak.default_value == "icon" and #(karnak.options or {}) == 2
+        and option_of("show_rodin_karnak", "off") ~= nil and karnak.tooltip == "show_rodin_karnak_tooltip",
+        "Rodin Karnak is not an Icon / Off Boss dropdown after the Karnak Twins that is shown by default")
+
+    local skull_color = widget_by_id.enemy_rodin_karnak_skull_color or {}
+
+    check(#(karnak.sub_widgets or {}) == 1 and parent_id("enemy_rodin_karnak_skull_color") == "show_rodin_karnak"
+        and skull_color.type == "color"
+        and skull_color.title == "enemy_rodin_karnak_skull_color"
+        and skull_color.tooltip == "enemy_rodin_karnak_skull_color_slider_tooltip"
+        and same_color(skull_color.default_value, ColorSettings.default_color("enemy_scab_marker"))
+        and same_color(ColorSettings.default_color("enemy_rodin_karnak_skull"), { 255, 255, 255, 255 }),
+        "Rodin Karnak does not own exactly his skull colour, titled as his, starting as the Scab colour's white")
+    check(parent_id("enemy_boss_marker_color") ~= "show_rodin_karnak"
+        and ColorSettings.marker_prefix_by_kind.enemy_rodin_karnak == "enemy_boss_marker"
+        and ColorSettings.marker_fill_prefix_by_kind.enemy_rodin_karnak == "enemy_rodin_karnak_skull",
+        "Rodin Karnak's emblem left the boss colour, or his skull has no colour of its own")
+    check(karnak_icon.icon == "content/ui/materials/icons/circumstances/six_one_01"
+        and karnak_icon.icon_style ~= nil
+        and karnak_icon.icon_style == (option_of("show_karnak_twins", "icon") or {}).icon_style
+        and same_color(karnak_icon.icon_style.color, ColorSettings.default_color("enemy_boss_marker")),
+        "Rodin Karnak's option does not show his emblem in the boss colour the other bosses share")
 end
 check(parent_id("enemy_horde_marker_color") == "show_enemy_horde", "the horde colour is not under the horde marker")
 check(shows("show_mission_objective_hacking", "icon_distance", "mission_objective_hacking_marker_color"),
@@ -856,6 +900,7 @@ local legacy_store = {
     show_crates = false,
     show_explosive_barrels = true,
     show_medical_crate_deployable = false,
+    show_monstrosities = false,
     nearby_highlight_common_pickups = true,
     nearby_highlight_materials = false,
     unrelated_setting = "kept",
@@ -892,6 +937,9 @@ check(legacy_store.nearby_highlight_deployables == "off",
 -- Stimm Supply crates used to be drawn as Medical Crates, so hiding those hid both.
 check(legacy_store.show_medical_crate_deployable == "off" and legacy_store.show_stimm_supply_deployable == "off",
     "the Stimm Supply appeared on a profile that hid Medical Crates")
+-- Rodin Karnak used to be drawn as a Monstrosity, so hiding those hid him too.
+check(legacy_store.show_monstrosities == "off" and legacy_store.show_rodin_karnak == "off",
+    "Rodin Karnak appeared on a profile that hid Monstrosities")
 check(legacy_store.unrelated_setting == "kept", "an unrelated setting was touched")
 
 local before_reload = copy(legacy_store)
@@ -917,6 +965,32 @@ load_data(medical_crate_shown_store)
 check(stimm_saved_store.show_stimm_supply_deployable == "icon", "hiding Medical Crates hid a saved Stimm Supply")
 check(medical_crate_shown_store.show_stimm_supply_deployable == nil,
     "a shown Medical Crate saved the Stimm Supply setting")
+
+-- Only a never saved Rodin Karnak follows the Monstrosities, and only while they are hidden. Where
+-- nothing is saved, DMF saves the dropdown's default next; a saved setting is never touched.
+do
+    local karnak_default = (widget_by_id.show_rodin_karnak or {}).default_value
+
+    for _, case in ipairs({
+        { monstrosities = false, saved = "off", result = "off" },
+        { monstrosities = "off", saved = "off", result = "off" },
+        { monstrosities = true, result = "icon" },
+        { monstrosities = "icon", result = "icon" },
+        { result = "icon" },
+        { monstrosities = "off", karnak = "icon", saved = "icon", result = "icon" },
+        { monstrosities = false, karnak = "icon", saved = "icon", result = "icon" },
+        { monstrosities = "icon", karnak = "off", saved = "off", result = "off" },
+        { monstrosities = true, karnak = "off", saved = "off", result = "off" },
+    }) do
+        local store = { show_monstrosities = case.monstrosities, show_rodin_karnak = case.karnak }
+        local label = "show_monstrosities = " .. tostring(case.monstrosities) .. " with show_rodin_karnak = "
+            .. tostring(case.karnak)
+
+        load_data(store)
+        check(store.show_rodin_karnak == case.saved and (store.show_rodin_karnak or karnak_default) == case.result,
+            label .. " saved Rodin Karnak as " .. tostring(store.show_rodin_karnak))
+    end
+end
 
 -- Only a never saved Deployed Items highlight on a profile that still has the checkboxes is switched off.
 local deployables_saved_store = { nearby_highlight_event = false, nearby_highlight_deployables = "highlight" }
@@ -988,6 +1062,24 @@ do
     check(same_color((poxburster_option.icon_style or {}).color, { 255, 4, 5, 6 })
         and spewer_option.icon_style == spewer_style,
         "the Poxburster icon tint does not follow the Tox colour, or the Poxwalker Spewer's followed it")
+end
+
+-- Rodin Karnak's option follows the boss colour together with the other bosses, never his skull colour.
+do
+    local karnak = find_widget(legacy_data.options.widgets, "show_rodin_karnak")
+    local twins = find_widget(legacy_data.options.widgets, "show_karnak_twins")
+    local karnak_option = karnak and karnak.options[1] or {}
+
+    legacy_mod:set("enemy_boss_marker_color", { 255, 7, 8, 9 }, true)
+    check(same_color((karnak_option.icon_style or {}).color, { 255, 7, 8, 9 })
+        and karnak_option.icon_style == (twins and twins.options[1] or {}).icon_style,
+        "Rodin Karnak's icon tint does not follow the boss colour with the other bosses")
+
+    local karnak_style = karnak_option.icon_style
+
+    legacy_mod:set("enemy_rodin_karnak_skull_color", { 255, 3, 2, 1 }, true)
+    check(karnak_option.icon_style == karnak_style and same_color(karnak_style.color, { 255, 7, 8, 9 }),
+        "Rodin Karnak's icon tint followed his skull colour")
 end
 
 -- --------------------------------------------------------------------------------------------

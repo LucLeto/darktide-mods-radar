@@ -276,6 +276,29 @@ test("draws every mix of texture layers as the game's widget draw would", functi
     end
 end)
 
+test("a cleared widget draws none of the layers it showed", function()
+    local harness = new_harness()
+    local widget = harness.widget
+    local layers = 0
+
+    for i = 1, #widget.passes do
+        local pass = widget.passes[i]
+
+        if is_plain_texture(widget, pass) then
+            widget.content[pass.value_id] = "material/" .. pass.value_id
+            layers = layers + 1
+        end
+    end
+
+    harness.draw()
+    assert_equal(layers, #harness.bitmaps, "not every layer was drawn before the clear")
+
+    harness.widgets.clear_marker_widget(widget)
+    harness.draw()
+
+    assert_equal(0, #harness.bitmaps + #harness.widget_draws, "a cleared widget still draws")
+end)
+
 test("leaves a shown marked ring or glyph to UIWidget.draw", function()
     local harness = new_harness()
     local widget = harness.widget

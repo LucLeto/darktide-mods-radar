@@ -486,6 +486,10 @@ local MARKER_DROPDOWN_PRESENTATIONS = {
         icon = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_fading_light_2",
         icon_colour = DROPDOWN_ICON_COLOUR_RED,
     },
+    show_rodin_karnak = {
+        icon = "content/ui/materials/icons/circumstances/six_one_01",
+        icon_colour = DROPDOWN_ICON_COLOUR_RED,
+    },
     show_enemy_horde = {
         icon = DROPDOWN_ICON_DEFAULT,
         icon_colour = DROPDOWN_ICON_COLOUR_RED,
@@ -833,6 +837,7 @@ local DROPDOWN_COLOR_PREFIX_BY_SETTING_ID = {
     show_monstrosities = "enemy_boss_marker",
     show_captains = "enemy_boss_marker",
     show_karnak_twins = "enemy_boss_marker",
+    show_rodin_karnak = "enemy_boss_marker",
     show_enemy_horde = "enemy_horde_marker",
 }
 
@@ -1549,6 +1554,21 @@ local function _migrate_stimm_supply_deployable_setting()
     end
 end
 
+--- Hides Rodin Karnak's marker while it was never saved and the Monstrosities are hidden.
+-- He was drawn as a Monstrosity before he had a setting of his own, so a profile that hid those
+-- keeps not seeing him. Runs before DMF saves the dropdown's default over the unset setting.
+local function _migrate_rodin_karnak_setting()
+    if mod:get("show_rodin_karnak") ~= nil then
+        return
+    end
+
+    local monstrosities_value = mod:get("show_monstrosities")
+
+    if monstrosities_value == false or monstrosities_value == "off" then
+        mod:set("show_rodin_karnak", "off")
+    end
+end
+
 --- Nearby highlight settings that were checkboxes up to 3.1.0, before each became a dropdown.
 local NEARBY_HIGHLIGHT_CHECKBOX_SETTINGS = {
     "nearby_highlight_common_pickups",
@@ -1583,6 +1603,7 @@ end
 RadarColorSettings.migrate_channel_settings(mod)
 _migrate_map_geometry_source_setting()
 _migrate_stimm_supply_deployable_setting()
+_migrate_rodin_karnak_setting()
 _migrate_nearby_highlight_deployables_setting()
 
 --- The DMF mod data table.
@@ -2612,6 +2633,11 @@ return {
                                 },
                                 {
                                     setting_id = "show_karnak_twins",
+                                    type = "checkbox",
+                                    default_value = true,
+                                },
+                                {
+                                    setting_id = "show_rodin_karnak",
                                     type = "checkbox",
                                     default_value = true,
                                 },

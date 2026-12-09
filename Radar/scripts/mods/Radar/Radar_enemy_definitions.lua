@@ -129,7 +129,6 @@ return function(env)
         chaos_plague_ogryn = true,
         chaos_spawn = true,
         chaos_ogryn_houndmaster = true,
-        renegade_wizard = true,
     }
 
     CAPTAIN_BREEDS = {
@@ -160,6 +159,7 @@ return function(env)
         enemy_monstrosity = "show_monstrosities",
         enemy_captain = "show_captains",
         enemy_karnak_twin = "show_karnak_twins",
+        enemy_rodin_karnak = "show_rodin_karnak",
         player_teammate = "show_players",
         player_companion_dog = "show_cyber_mastiff",
         player_companion_servo_skull = "show_servo_skulls",
@@ -442,6 +442,7 @@ return function(env)
         enemy_monstrosity = "enemy_boss_icon_scale",
         enemy_captain = "enemy_boss_icon_scale",
         enemy_karnak_twin = "enemy_boss_icon_scale",
+        enemy_rodin_karnak = "enemy_boss_icon_scale",
     }
 
     --- Default enemy icon and background colours, copied from the colour registry for the definitions below.
@@ -482,6 +483,7 @@ return function(env)
         enemy_monstrosity = "show_enemy_boss_vertical_arrows",
         enemy_captain = "show_enemy_boss_vertical_arrows",
         enemy_karnak_twin = "show_enemy_boss_vertical_arrows",
+        enemy_rodin_karnak = "show_enemy_boss_vertical_arrows",
     }
 
     local ENEMY_RADAR_VERTICAL_ARROW_SETTING_BY_CATEGORY = {
@@ -499,6 +501,7 @@ return function(env)
         enemy_monstrosity = "show_enemy_boss_facing",
         enemy_captain = "show_enemy_boss_facing",
         enemy_karnak_twin = "show_enemy_boss_facing",
+        enemy_rodin_karnak = "show_enemy_boss_facing",
     }
 
     local ENEMY_RADAR_FACING_SETTING_BY_CATEGORY = {
@@ -517,6 +520,7 @@ return function(env)
         enemy_monstrosity = "show_enemy_boss_threat",
         enemy_captain = "show_enemy_boss_threat",
         enemy_karnak_twin = "show_enemy_boss_threat",
+        enemy_rodin_karnak = "show_enemy_boss_threat",
     }
 
     local ENEMY_RADAR_THREAT_SETTING_BY_CATEGORY = {
@@ -541,6 +545,7 @@ return function(env)
         enemy_monstrosity = "elevation_fade_enemy_boss",
         enemy_captain = "elevation_fade_enemy_boss",
         enemy_karnak_twin = "elevation_fade_enemy_boss",
+        enemy_rodin_karnak = "elevation_fade_enemy_boss",
     }
 
     local ELEVATION_FADE_SETTING_BY_ENEMY_CATEGORY = {
@@ -1331,8 +1336,8 @@ return function(env)
 
     --- Returns the radar marker kind of an enemy breed.
     -- Daemonhosts, twins, captains and monstrosities are matched by name pattern so new
-    -- variants of these bosses are covered; every other breed needs a definition. Results,
-    -- including misses, are cached per breed name.
+    -- variants of these bosses are covered, and Rodin Karnak by his breed name; every other
+    -- breed needs a definition. Results, including misses, are cached per breed name.
     -- ?string: breed_name breed name
     -- treturn: ?string marker kind, or nil for breeds the radar does not draw
     function _classify_enemy_from_breed(breed_name)
@@ -1350,6 +1355,8 @@ return function(env)
             kind = "enemy_daemonhost"
         elseif TWIN_BREEDS[key] or string_find(key, "twin_captain", 1, true) then
             kind = "enemy_karnak_twin"
+        elseif key == "renegade_wizard" then
+            kind = "enemy_rodin_karnak"
         elseif CAPTAIN_BREEDS[key] or string_find(key, "captain", 1, true) then
             kind = "enemy_captain"
         elseif MONSTROSITY_BREEDS[key]
@@ -1747,7 +1754,8 @@ return function(env)
         if kind == "enemy_daemonhost"
             or kind == "enemy_monstrosity"
             or kind == "enemy_captain"
-            or kind == "enemy_karnak_twin" then
+            or kind == "enemy_karnak_twin"
+            or kind == "enemy_rodin_karnak" then
             return ENEMY_RADAR_SELECTION_PRIORITY.boss
         end
 
@@ -1799,7 +1807,8 @@ return function(env)
         if kind == "enemy_daemonhost"
             or kind == "enemy_monstrosity"
             or kind == "enemy_captain"
-            or kind == "enemy_karnak_twin" then
+            or kind == "enemy_karnak_twin"
+            or kind == "enemy_rodin_karnak" then
             return ENEMY_RADAR_RENDER_LAYER.boss
         end
 
