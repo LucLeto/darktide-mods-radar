@@ -119,8 +119,13 @@ end
 -- Only the helpers the shrine scan reaches are stubbed; the area's volume reader and footprint sampler
 -- are the electric floor module's own. Units are tables, alive while `alive` holds them. A unit's
 -- volumes are boxes the fake `Unit` answers for, its points the bottom corners as the engine gives
--- them, and `samples` counts every inside test.
--- ?tab: options `settings`, `manager` (false for no level instance manager), `no_interactee_system`
+-- them, and `samples` counts every inside test. With a `nav` option the nav mesh manager holds a
+-- nav world whose floor height at a point `nav.floor(x, y)` gives (nil for none), and `nav_asks`
+-- counts the game's `GwNavQueries.triangle_from_position` calls, which answer like the game's: the
+-- floor's height when it lies from `below` under the point to `above` over it. The local player's
+-- unit carries a buff extension that reads `player.stacks` for the shrine's done buff.
+-- ?tab: options `settings`, `manager` (false for no level instance manager), `no_interactee_system`,
+--   `nav` (`floor` and `refuse`)
 local function new_harness(options)
     options = options or {}
 
@@ -133,9 +138,11 @@ local function new_harness(options)
     local tags = {}
     local volumes = {}
     local level_reads = { count = 0 }
-    local engine = { samples = 0, volume_asks = 0 }
+    local engine = { samples = 0, volume_asks = 0, nav_asks = 0 }
     local lines = {}
     local manager = options.manager
+    local nav = options.nav
+    local player = { unit = {}, buffs = true, stacks = 0, stack_reads = 0 }
 
     if manager == nil then
         manager = level_instance_manager(instances)
@@ -164,6 +171,55 @@ local function new_harness(options)
     env.Vector3 = function(x, y, z)
         return { x = x, y = y, z = z }
     end
+
+    if nav then
+        local nav_world = {}
+
+        state_managers.nav_mesh = { _nav_world = nav_world }
+        env.GwNavQueries = {
+            triangle_from_position = function(world, point, above, below)
+                assert_true(world == nav_world, "another nav world was asked")
+                engine.nav_asks = engine.nav_asks + 1
+
+                if nav.refuse then
+                    error("the nav world refused the query")
+                end
+
+                local altitude = nav.floor(point.x, point.y)
+
+                if altitude ~= nil and altitude >= point.z - below and altitude <= point.z + above then
+                    return altitude
+                end
+
+                return nil
+            end,
+        }
+    end
+
+    local buff_extension = {
+        current_stacks = function(_, buff_name)
+            assert_equal("live_event_saints_grudge_shrine_buff", buff_name, "the stacks of another buff were read")
+            player.stack_reads = player.stack_reads + 1
+
+            return player.stacks
+        end,
+    }
+
+    env._player_unit = function()
+        return player.unit
+    end
+
+    env.ScriptUnit = {
+        has_extension = function(unit, system_name)
+            assert_equal("buff_system", system_name, "the player's other extension was read")
+
+            if unit == nil or unit ~= player.unit or not player.buffs then
+                return nil
+            end
+
+            return buff_extension
+        end,
+    }
 
     local function volume_of(unit, volume_name)
         local volume = volumes[unit]
@@ -248,6 +304,14 @@ local function new_harness(options)
         }
     end
 
+    env._clear_tracked_unit_from_source = function(unit, source)
+        local tracked = tracked_units[unit]
+
+        if tracked ~= nil and tracked.source == source then
+            tracked_units[unit] = nil
+        end
+    end
+
     env._safe_unit_alive = function(unit)
         return unit ~= nil and alive[unit] == true
     end
@@ -299,6 +363,7 @@ local function new_harness(options)
         level_reads = level_reads,
         engine = engine,
         lines = lines,
+        player = player,
     }
 
     --- Makes a live unit carrying a box volume named `volume`, as the level's `BuffVolume` unit does.
@@ -810,9 +875,271 @@ test("in debug mode the area and its finished footprint are written once", funct
     end
 
     assert_equal(2, #harness.lines, "lines written")
-    assert_equal("[Radar] shrine area | readable=true x=89.0..110.0 y=189.0..210.0 z=12.0", harness.lines[1],
-        "the area line")
+    assert_equal("[Radar] shrine area | readable=true floor=false x=89.0..110.0 y=189.0..210.0 z=12.0",
+        harness.lines[1], "the area line")
     assert_equal("[Radar] shrine area footprint | cells=1764 rectangles=1", harness.lines[2], "the footprint line")
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- The floor the area is cut to
+-- ------------------------------------------------------------------------------------------
+
+--- The floor under `AREA_BOX`, whose volume a player's feet, lifted 0.1 m, are inside from 8.9 m to
+-- 14.9 m: the shrine's floor at 10 m to x = 95, a step down to 8.95 m (still in) and one to 8.85 m
+-- (below), a ledge at 14.85 m (in) and one at 14.95 m (above), and a wall from x = 100.
+local function area_floor(x)
+    if x < 95 then
+        return 10
+    elseif x < 96 then
+        return 8.95
+    elseif x < 97 then
+        return 8.85
+    elseif x < 98 then
+        return 14.85
+    elseif x < 100 then
+        return 14.95
+    end
+
+    return nil
+end
+
+--- Samples a harness's one area to the end and returns it, with the scans that took.
+local function sample_area(harness)
+    harness.scan()
+
+    local areas = harness.areas()
+    local area = assert(areas and areas[1], "no area was listed")
+    local scans = 1
+
+    while not area.footprint_done and scans < 20 do
+        harness.scan()
+        scans = scans + 1
+    end
+
+    return area, scans
+end
+
+test("the area keeps only the cells whose floor holds a player's feet inside the volume", function()
+    local harness = new_harness({ nav = { floor = area_floor } })
+
+    harness.instances[3] = harness.shrine_level({ x = 92, y = 200, z = 10 }, AREA_BOX)
+
+    local area, scans = sample_area(harness)
+
+    assert_equal(true, area.footprint_done, "the area's footprint was never finished")
+    assert_equal(16 * 42, area.cells, "cells on the floor")
+    assert_equal(2, area.rect_count, "the area's rectangles")
+    assert_equal(89, area.rects[1], "the shrine floor's west edge")
+    assert_equal(96, area.rects[3], "the shrine floor's east edge, before the step out of the volume")
+    assert_equal(189, area.rects[2], "the shrine floor's south edge")
+    assert_equal(210, area.rects[4], "the shrine floor's north edge")
+    assert_equal(97, area.rects[6], "the ledge's west edge")
+    assert_equal(98, area.rects[8], "the ledge's east edge")
+    assert_equal(12, area.rects[10], "the ledge's height, the area's own")
+    assert_equal(AREA_CELLS, harness.engine.samples, "cells sampled")
+    -- The probe at the shrine, then one floor test for every cell inside the volume.
+    assert_equal(1 + AREA_CELLS, harness.engine.nav_asks, "floor tests")
+    -- A floor test counts as a cell, so a scan does no more engine calls than before.
+    assert_equal(6, scans, "scans the footprint took")
+end)
+
+test("in debug mode the area says it is cut to the floor", function()
+    local harness = new_harness({ settings = { debug_mode = true }, nav = { floor = area_floor } })
+
+    harness.instances[3] = harness.shrine_level({ x = 92, y = 200, z = 10 }, AREA_BOX)
+    sample_area(harness)
+
+    assert_equal("[Radar] shrine area | readable=true floor=true x=89.0..110.0 y=189.0..210.0 z=12.0",
+        harness.lines[1], "the area line")
+    assert_equal("[Radar] shrine area footprint | cells=672 rectangles=2", harness.lines[2], "the footprint line")
+end)
+
+test("without navmesh at the shrine, or one that cannot be asked, the area is drawn uncut", function()
+    local away = new_harness({ nav = { floor = area_floor } })
+
+    away.instances[3] = away.shrine_level({ x = 105, y = 200, z = 10 }, AREA_BOX)
+
+    local area = sample_area(away)
+
+    assert_equal(AREA_CELLS, area.cells, "cells of an area without navmesh at its shrine")
+    assert_equal(1, away.engine.nav_asks, "floor tests beyond the probe")
+
+    local refusing = new_harness({ nav = { floor = area_floor, refuse = true } })
+
+    refusing.instances[3] = refusing.shrine_level({ x = 92, y = 200, z = 10 }, AREA_BOX)
+    area = sample_area(refusing)
+    assert_equal(AREA_CELLS, area.cells, "cells of an area whose nav world refused the probe")
+    assert_equal(true, area.readable, "a refused probe made the area unreadable")
+
+    local missing = new_harness()
+
+    missing.instances[3] = missing.shrine_level({ x = 92, y = 200, z = 10 }, AREA_BOX)
+    area = sample_area(missing)
+    assert_equal(AREA_CELLS, area.cells, "cells of an area without a nav mesh manager")
+end)
+
+-- ------------------------------------------------------------------------------------------
+-- When a shrine's boss dies
+-- ------------------------------------------------------------------------------------------
+
+test("a prayed shrine stays through its fight and leaves with its area once the done buff's stack comes", function()
+    local harness = new_harness()
+    local instance, shrine, extension = harness.shrine_level({ x = 100, y = 200, z = 10 }, AREA_BOX)
+
+    harness.instances[3] = instance
+    harness.scan()
+    assert_equal(0, harness.player.stack_reads, "the done buff was read before any prayer")
+
+    extension:set_used()
+    harness.scan()
+    assert_true(harness.tracked_units[shrine] ~= nil, "the shrine left during its fight")
+    assert_equal(1, select(2, harness.areas()), "the area left during the fight")
+    assert_equal(1, harness.player.stack_reads, "the done buff was not read during the fight")
+
+    harness.player.stacks = 1
+    harness.scan()
+    assert_nil(harness.tracked_units[shrine], "the shrine stayed once its boss died")
+    assert_nil(harness.areas(), "the area stayed once its boss died")
+    assert_nil(next(harness.tracked_points), "the shrine came back as a point")
+
+    local reads = harness.player.stack_reads
+
+    harness.scan()
+    harness.scan()
+    assert_nil(harness.tracked_units[shrine], "a closed shrine came back")
+    assert_equal(reads, harness.player.stack_reads, "the done buff was read with no prayed shrine open")
+end)
+
+test("the stacks close the shrines in the order they were prayed at", function()
+    local harness = new_harness()
+    local first_instance, first, first_extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+    local second_instance, second, second_extension = harness.shrine_level({ x = 80, y = 0, z = 0 })
+
+    harness.instances[3] = first_instance
+    harness.instances[8] = second_instance
+    harness.scan()
+
+    second_extension:set_used()
+    harness.scan()
+    first_extension:set_used()
+    harness.scan()
+
+    harness.player.stacks = 1
+    harness.scan()
+    assert_nil(harness.tracked_units[second], "the shrine prayed at first stayed")
+    assert_true(harness.tracked_units[first] ~= nil, "the shrine prayed at later left with the first boss")
+
+    harness.player.stacks = 2
+    harness.scan()
+    assert_nil(harness.tracked_units[first], "the shrine prayed at later stayed after its boss died")
+end)
+
+test("a usable shrine is never closed, and a stack without a prayed shrine still counts", function()
+    local harness = new_harness()
+    local first_instance, first, first_extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+    local second_instance, second, second_extension = harness.shrine_level({ x = 80, y = 0, z = 0 })
+
+    harness.instances[3] = first_instance
+    harness.instances[8] = second_instance
+    first_extension:set_used()
+    -- A player respawning after two bosses died gets both stacks at once.
+    harness.player.stacks = 2
+    harness.scan()
+    assert_nil(harness.tracked_units[first], "the prayed shrine stayed")
+    assert_true(harness.tracked_units[second] ~= nil, "a shrine nobody prayed at was closed")
+
+    second_extension:set_used()
+    harness.scan()
+    assert_true(harness.tracked_units[second] ~= nil, "the second shrine left on a stack already counted")
+
+    harness.player.stacks = 3
+    harness.scan()
+    assert_nil(harness.tracked_units[second], "the second shrine stayed after its boss died")
+end)
+
+test("a shrine active only later is numbered by the prayer, not by when it was first seen inactive", function()
+    local harness = new_harness()
+    local first_instance, first, first_extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+    local second_instance, second, second_extension = harness.shrine_level({ x = 80, y = 0, z = 0 })
+
+    first_extension._active = false
+    harness.instances[3] = first_instance
+    harness.instances[8] = second_instance
+    harness.scan()
+
+    first_extension._active = true
+    harness.scan()
+    second_extension:set_used()
+    harness.scan()
+    first_extension:set_used()
+    harness.scan()
+
+    harness.player.stacks = 1
+    harness.scan()
+    assert_nil(harness.tracked_units[second], "the shrine prayed at first stayed")
+    assert_true(harness.tracked_units[first] ~= nil, "the shrine first seen inactive was closed first")
+end)
+
+test("without the player's unit or buffs no shrine is closed until they can be read", function()
+    local harness = new_harness()
+    local instance, shrine, extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+    local unit = harness.player.unit
+
+    harness.instances[3] = instance
+    extension:set_used()
+    harness.player.stacks = 1
+    harness.player.unit = nil
+    harness.scan()
+    assert_true(harness.tracked_units[shrine] ~= nil, "a shrine was closed without the player's unit")
+
+    harness.player.unit = unit
+    harness.player.buffs = false
+    harness.scan()
+    assert_true(harness.tracked_units[shrine] ~= nil, "a shrine was closed without the player's buffs")
+
+    harness.player.buffs = true
+    harness.scan()
+    assert_nil(harness.tracked_units[shrine], "the shrine stayed once the stacks could be read")
+end)
+
+test("in debug mode a closed shrine is written once", function()
+    local harness = new_harness({ settings = { debug_mode = true } })
+    local instance, _, extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+
+    harness.instances[5] = instance
+    extension:set_used()
+    harness.scan()
+    harness.player.stacks = 1
+    harness.scan()
+    harness.scan()
+
+    assert_equal(1, #harness.lines, "lines written")
+    assert_equal("[Radar] shrine done | id=saints_grudge_shrine:5 prayer=1 stacks=1", harness.lines[1],
+        "the closed shrine's line")
+end)
+
+test("the mission reset forgets the prayers and the stacks counted", function()
+    local harness = new_harness()
+    local instance, _, extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+
+    harness.instances[3] = instance
+    extension:set_used()
+    harness.player.stacks = 1
+    harness.scan()
+
+    harness.env._reset_saints_grudge_shrine_state()
+    harness.player.stacks = 0
+
+    local next_instance, next_shrine, next_extension = harness.shrine_level({ x = 0, y = 0, z = 0 })
+
+    harness.instances[3] = next_instance
+    next_extension:set_used()
+    harness.scan()
+    assert_true(harness.tracked_units[next_shrine] ~= nil, "the next mission's prayed shrine was closed")
+
+    harness.player.stacks = 1
+    harness.scan()
+    assert_nil(harness.tracked_units[next_shrine], "the next mission's first stack did not close its shrine")
 end)
 
 -- ------------------------------------------------------------------------------------------

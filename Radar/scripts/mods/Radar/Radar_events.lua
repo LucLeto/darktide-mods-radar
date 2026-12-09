@@ -3,7 +3,7 @@
 -- Maps live event pickups, interactables and totems to Radar marker kinds, decides
 -- whether the Dark Rites (skulls) event can be running from the mission's circumstance, so
 -- its markers are only produced where the event exists, and finds the shrines of Defend the
--- Faithful among the level instances the game has spawned.
+-- Faithful among the level instances the game has spawned, each until its boss has died.
 --
 -- Installer module, installed after the other feature modules into Radar's shared runtime
 -- environment (see `Radar.lua`). Contributes the classifiers
@@ -14,10 +14,11 @@
 -- with its highlight gate `_saints_grudge_shrine_highlightable`, its reset
 -- `_reset_saints_grudge_shrine_state` and the `mod` method `get_saints_grudge_shrine_area_patches`
 -- for `ui/Radar_hazard_patch_renderer.lua`. Relies on `_safe_lower_string`, `_string_starts_with`,
--- `_safe_mission_name`, `_copy_vector3`, `_safe_unit_alive` and `_safe_unit_to_extension_map`
--- from `Radar_runtime_helpers.lua`, on `_kind_enabled`, `_track_unit` and `_track_point` from
--- `Radar_tracking.lua`, on `_marked_by_player_slot_for_unit` from `Radar_players.lua`, and on
--- `_read_volume_footprint` and `_sample_volume_footprint` from `Radar_electric_floors.lua`.
+-- `_safe_mission_name`, `_copy_vector3`, `_safe_unit_alive`, `_safe_unit_to_extension_map` and
+-- `_player_unit` from `Radar_runtime_helpers.lua`, on `_kind_enabled`, `_track_unit`,
+-- `_track_point` and `_clear_tracked_unit_from_source` from `Radar_tracking.lua`, on
+-- `_marked_by_player_slot_for_unit` from `Radar_players.lua`, and on `_read_volume_footprint` and
+-- `_sample_volume_footprint` from `Radar_electric_floors.lua`.
 -- module: Radar_events
 -- author: LucLeto
 return function(env)
@@ -90,6 +91,21 @@ return function(env)
     local SAINTS_GRUDGE_SHRINE_AREA_FAMILY = 7
     local SAINTS_GRUDGE_SHRINE_AREA_SAMPLE_BUDGET = 512
 
+    --- The floor a shrine's area is cut to.
+    -- The volume is a box, so it reaches through walls and over drops. The footprint keeps only the
+    -- cells with navmesh at a height where a player's feet, lifted `FEET_LIFT` metres as the game
+    -- asks, lie inside the volume; the navmesh is the floor the radar draws, and a client holds it
+    -- as the host does. The navmesh is first looked for within `PROBE` metres of the shrine's
+    -- position; without it there, the area is drawn uncut.
+    local SAINTS_GRUDGE_SHRINE_AREA_FEET_LIFT = 0.1
+    local SAINTS_GRUDGE_SHRINE_AREA_FLOOR_PROBE = 1.5
+
+    --- The buff the game gives every living player when a shrine's boss dies, one stack per shrine.
+    -- Only the server learns of the boss's death, and it then also ends the shrine's buff area. The
+    -- buff reaches the player's own machine, so its stacks count the shrines done wherever the
+    -- radar runs.
+    local SAINTS_GRUDGE_SHRINE_DONE_BUFF = "live_event_saints_grudge_shrine_buff"
+
     -- ----------------------------------------------------------------------------
     -- Mutable runtime state
     -- ----------------------------------------------------------------------------
@@ -97,10 +113,18 @@ return function(env)
     --- Each Defend the Faithful shrine found this mission, by level id.
     -- A record holds the point id and position of the shrine's level (`id`, `position`), whether its
     -- units were searched (`searched`), the shrine's own unit and its interactee extension (`unit`,
-    -- `interactee`), the meta its marker carries (`meta`) and the area of its buff (`area`), shaped
-    -- like an electric floor for the patch renderer. A shrine never moves, so its position is read
-    -- once.
+    -- `interactee`), the meta its marker carries (`meta`), the area of its buff (`area`), shaped
+    -- like an electric floor for the patch renderer, the number of the prayer its prayer was seen as
+    -- (`prayer`, nil while a player can still pray there) and whether its boss has died (`done`). A
+    -- shrine never moves, so its position is read once.
     local _saints_grudge_shrine_by_level_id = {}
+
+    --- The shrines a scan has found, listed for its second pass; entries past the count are stale.
+    local _saints_grudge_shrines_listed = {}
+
+    --- The prayers seen this mission, which number them in order, and the stacks of the done buff counted.
+    local _saints_grudge_shrine_prayers = 0
+    local _saints_grudge_shrine_stacks_counted = 0
 
     --- The shrine areas to draw, listed by every scan for the patch renderer; entries past the count are stale.
     local _saints_grudge_shrine_areas = {}
@@ -357,18 +381,48 @@ return function(env)
                 marked_by_player_slot = nil,
             },
             area = nil,
+            prayer = nil,
+            done = false,
         }
         _saints_grudge_shrine_by_level_id[level_id] = shrine
 
         return shrine
     end
 
+    --- Returns the nav world whose navmesh lies under a shrine, the floor its area is cut to.
+    -- A nav world without navmesh near the shrine's position, or one that cannot be asked, gives
+    -- nil.
+    -- tab: position the shrine's position
+    -- treturn: ?userdata nav world
+    local function _saints_grudge_shrine_nav_world(position)
+        local state_managers = Managers and Managers.state
+        local nav_mesh = state_managers and state_managers.nav_mesh
+        local nav_world = nav_mesh and nav_mesh._nav_world
+        local nav_queries = GwNavQueries
+        local triangle_from_position = nav_queries and nav_queries.triangle_from_position
+
+        if not nav_world or type(triangle_from_position) ~= "function" then
+            return nil
+        end
+
+        local ok, altitude = pcall(triangle_from_position, nav_world, Vector3(position.x, position.y, position.z),
+            SAINTS_GRUDGE_SHRINE_AREA_FLOOR_PROBE, SAINTS_GRUDGE_SHRINE_AREA_FLOOR_PROBE)
+
+        if ok and type(altitude) == "number" then
+            return nav_world
+        end
+
+        return nil
+    end
+
     --- Returns a new area record for the unit whose volume a shrine grants its buff in, its volume read.
     -- The record is shaped like an electric floor for the volume reader, the footprint sampler and
-    -- the patch renderer. A volume that cannot be read leaves the area unreadable, never drawn.
+    -- the patch renderer, and cut to the navmesh when the navmesh lies under the shrine. A volume
+    -- that cannot be read leaves the area unreadable, never drawn.
     -- param: unit the level's `BuffVolume` unit
+    -- tab: position the shrine's position
     -- treturn: tab area
-    local function _new_saints_grudge_shrine_area(unit)
+    local function _new_saints_grudge_shrine_area(unit, position)
         local area = {
             unit = unit,
             volume_name = SAINTS_GRUDGE_SHRINE_AREA_VOLUME_NAME,
@@ -383,7 +437,11 @@ return function(env)
             max_y = 0,
             min_z = 0,
             max_z = 0,
+            height = 0,
             sample_z = 0,
+            nav_world = false,
+            nav_above = 0,
+            nav_below = 0,
             col0 = 0,
             col1 = -1,
             row1 = -1,
@@ -398,9 +456,22 @@ return function(env)
 
         area.readable = ok and readable == true
 
+        if area.readable then
+            local nav_world = _saints_grudge_shrine_nav_world(position)
+
+            if nav_world then
+                local half_height = area.height * 0.5
+
+                area.nav_world = nav_world
+                area.nav_above = half_height - SAINTS_GRUDGE_SHRINE_AREA_FEET_LIFT
+                area.nav_below = half_height + SAINTS_GRUDGE_SHRINE_AREA_FEET_LIFT
+            end
+        end
+
         if mod:get("debug_mode") == true then
-            mod:info(string_format("[Radar] shrine area | readable=%s x=%.1f..%.1f y=%.1f..%.1f z=%.1f",
-                tostring(area.readable), area.min_x, area.max_x, area.min_y, area.max_y, area.min_z))
+            mod:info(string_format("[Radar] shrine area | readable=%s floor=%s x=%.1f..%.1f y=%.1f..%.1f z=%.1f",
+                tostring(area.readable), tostring(area.nav_world ~= false), area.min_x, area.max_x, area.min_y,
+                area.max_y, area.min_z))
         end
 
         return area
@@ -452,7 +523,7 @@ return function(env)
                 local ok_volume, found = pcall(has_volume, unit, SAINTS_GRUDGE_SHRINE_AREA_VOLUME_NAME)
 
                 if ok_volume and found == true then
-                    shrine.area = _new_saints_grudge_shrine_area(unit)
+                    shrine.area = _new_saints_grudge_shrine_area(unit, shrine.position)
                 end
             end
         end
@@ -503,13 +574,94 @@ return function(env)
         return ok_active and is_active == true and ok_used and is_used == false
     end
 
-    --- Tracks every Defend the Faithful shrine the game has spawned, and lists the areas of their buff.
+    --- Reads whether a player can still pray at a shrine whose unit is alive, and numbers its prayer.
+    -- A shrine nobody can pray at any more counts as prayed at, numbered in the order the prayers
+    -- are seen; one that is usable again, as a shrine not yet active would be, loses its number.
+    -- tab: shrine shrine record
+    local function _refresh_saints_grudge_shrine(shrine)
+        local usable = _is_saints_grudge_shrine_usable(shrine.interactee)
+
+        shrine.meta.interactable = usable
+
+        if usable then
+            shrine.prayer = nil
+        elseif shrine.prayer == nil then
+            _saints_grudge_shrine_prayers = _saints_grudge_shrine_prayers + 1
+            shrine.prayer = _saints_grudge_shrine_prayers
+        end
+    end
+
+    --- Returns how many stacks of the buff a shrine's boss gives on its death the local player holds.
+    -- treturn: ?int stacks, nil while the player has no unit or its buffs cannot be read
+    local function _saints_grudge_shrine_done_stacks()
+        local unit = _player_unit()
+        local script_unit = ScriptUnit
+        local has_extension = script_unit and script_unit.has_extension
+
+        if unit == nil or type(has_extension) ~= "function" then
+            return nil
+        end
+
+        local ok, buff_extension = pcall(has_extension, unit, "buff_system")
+        local current_stacks = ok and type(buff_extension) == "table" and buff_extension.current_stacks
+
+        if type(current_stacks) ~= "function" then
+            return nil
+        end
+
+        local ok_stacks, stacks = pcall(current_stacks, buff_extension, SAINTS_GRUDGE_SHRINE_DONE_BUFF)
+
+        if ok_stacks and type(stacks) == "number" then
+            return stacks
+        end
+
+        return nil
+    end
+
+    --- Closes a shrine for every stack of the done buff not counted yet, the earliest prayed at first.
+    -- A stack with no prayed shrine left open is counted all the same. A closed shrine's marker
+    -- leaves at once, its area with the scan. In debug mode each closed shrine is written.
+    local function _close_done_saints_grudge_shrines()
+        local stacks = _saints_grudge_shrine_done_stacks()
+
+        if stacks == nil then
+            return
+        end
+
+        while _saints_grudge_shrine_stacks_counted < stacks do
+            local first = nil
+
+            _saints_grudge_shrine_stacks_counted = _saints_grudge_shrine_stacks_counted + 1
+
+            for _, shrine in pairs(_saints_grudge_shrine_by_level_id) do
+                local prayer = shrine.prayer
+
+                if prayer ~= nil and not shrine.done and (first == nil or prayer < first.prayer) then
+                    first = shrine
+                end
+            end
+
+            if first ~= nil then
+                first.done = true
+                _clear_tracked_unit_from_source(first.unit, SAINTS_GRUDGE_SHRINE_SOURCE)
+
+                if mod:get("debug_mode") == true then
+                    mod:info(string_format("[Radar] shrine done | id=%s prayer=%d stacks=%d", first.id, first.prayer,
+                        stacks))
+                end
+            end
+        end
+    end
+
+    --- Tracks every Defend the Faithful shrine spawned until its boss dies, and lists the areas of their buff.
     -- A shrine stays where it was spawned for the rest of the mission. Its marker sits on the
     -- shrine's own unit, so a nearby highlight can outline the shrine, and its meta says whether a
     -- player can still pray there and who has tagged it. A shrine whose unit cannot be found is a
-    -- point at its level's position instead. While the area setting is on, each shrine's area is
-    -- sampled within the scan's budget and listed for the patch renderer once its first rows are
-    -- known; with the shrines off, no area is listed either.
+    -- point at its level's position instead. A first pass reads the shrines' state, and while a
+    -- prayed shrine is open the local player's done buff closes the shrines whose boss has died, so
+    -- the second pass tracks only the open ones. While the area setting is on, each open shrine's
+    -- area is sampled within the scan's budget and listed for the patch renderer once its first rows
+    -- are known; with the shrines off, no area is listed either.
     function _scan_saints_grudge_shrines()
         _saints_grudge_shrine_area_count = 0
 
@@ -523,44 +675,64 @@ return function(env)
             return
         end
 
-        local show_areas = mod:get(SAINTS_GRUDGE_SHRINE_AREA_SETTING_ID) ~= false
-        local areas = _saints_grudge_shrine_areas
-        local area_count = 0
-        local budget = SAINTS_GRUDGE_SHRINE_AREA_SAMPLE_BUDGET
+        local listed = _saints_grudge_shrines_listed
+        local count = 0
+        local prayed = false
 
         for level_id, instance_data in pairs(instances) do
             if type(instance_data) == "table" and instance_data.name == SAINTS_GRUDGE_SHRINE_LEVEL_NAME then
                 local shrine = _saints_grudge_shrine(level_id, instance_data)
 
-                if shrine then
+                if shrine and not shrine.done then
                     if not shrine.searched then
                         _find_saints_grudge_shrine_units(shrine, instance_data)
                     end
 
-                    local unit = shrine.unit
-
-                    if unit ~= nil and _safe_unit_alive(unit) then
-                        local meta = shrine.meta
-
-                        meta.interactable = _is_saints_grudge_shrine_usable(shrine.interactee)
-                        meta.marked_by_player_slot = _marked_by_player_slot_for_unit(unit)
-                        _track_unit(unit, SAINTS_GRUDGE_SHRINE_KIND, SAINTS_GRUDGE_SHRINE_SOURCE, meta)
-                    else
-                        _track_point(shrine.id, SAINTS_GRUDGE_SHRINE_KIND, shrine.position,
-                            SAINTS_GRUDGE_SHRINE_SOURCE)
+                    if shrine.unit ~= nil and _safe_unit_alive(shrine.unit) then
+                        _refresh_saints_grudge_shrine(shrine)
+                        prayed = prayed or shrine.prayer ~= nil
                     end
 
-                    local area = shrine.area
+                    count = count + 1
+                    listed[count] = shrine
+                end
+            end
+        end
 
-                    if show_areas and area ~= nil and area.readable then
-                        if not area.footprint_done and budget > 0 then
-                            budget = budget - _sample_saints_grudge_shrine_area(area, budget)
-                        end
+        if prayed then
+            _close_done_saints_grudge_shrines()
+        end
 
-                        if area.readable and area.rect_count > 0 then
-                            area_count = area_count + 1
-                            areas[area_count] = area
-                        end
+        local show_areas = mod:get(SAINTS_GRUDGE_SHRINE_AREA_SETTING_ID) ~= false
+        local areas = _saints_grudge_shrine_areas
+        local area_count = 0
+        local budget = SAINTS_GRUDGE_SHRINE_AREA_SAMPLE_BUDGET
+
+        for i = 1, count do
+            local shrine = listed[i]
+
+            if not shrine.done then
+                local unit = shrine.unit
+
+                if unit ~= nil and _safe_unit_alive(unit) then
+                    local meta = shrine.meta
+
+                    meta.marked_by_player_slot = _marked_by_player_slot_for_unit(unit)
+                    _track_unit(unit, SAINTS_GRUDGE_SHRINE_KIND, SAINTS_GRUDGE_SHRINE_SOURCE, meta)
+                else
+                    _track_point(shrine.id, SAINTS_GRUDGE_SHRINE_KIND, shrine.position, SAINTS_GRUDGE_SHRINE_SOURCE)
+                end
+
+                local area = shrine.area
+
+                if show_areas and area ~= nil and area.readable then
+                    if not area.footprint_done and budget > 0 then
+                        budget = budget - _sample_saints_grudge_shrine_area(area, budget)
+                    end
+
+                    if area.readable and area.rect_count > 0 then
+                        area_count = area_count + 1
+                        areas[area_count] = area
                     end
                 end
             end
@@ -592,10 +764,13 @@ return function(env)
         return meta ~= nil and meta.interactable == true
     end
 
-    --- Forgets the shrines and areas of the last mission, whose level ids the next mission reuses.
+    --- Forgets the shrines, prayers and areas of the last mission, whose level ids the next mission reuses.
     function _reset_saints_grudge_shrine_state()
         table_clear(_saints_grudge_shrine_by_level_id)
+        table_clear(_saints_grudge_shrines_listed)
         table_clear(_saints_grudge_shrine_areas)
+        _saints_grudge_shrine_prayers = 0
+        _saints_grudge_shrine_stacks_counted = 0
         _saints_grudge_shrine_area_count = 0
     end
 

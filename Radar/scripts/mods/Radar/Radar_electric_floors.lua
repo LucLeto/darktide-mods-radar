@@ -84,8 +84,8 @@ return function(env)
 
     --- Discovered floors in the order they were found, and the component system and unit count
     -- they were read from. A floor is `{ id, unit, component, damage, readable, state, family,
-    -- faint, rects, rect_count, min_x, max_x, min_y, max_y, min_z, max_z, sample_z, col0, col1,
-    -- row1, next_row, footprint_done, open, next_open, open_count, cells, samples }`, shaped like
+    -- faint, rects, rect_count, min_x, max_x, min_y, max_y, min_z, max_z, height, sample_z, col0,
+    -- col1, row1, next_row, footprint_done, open, next_open, open_count, cells, samples }`, shaped like
     -- a hazard patch for the renderer; `rects` holds five numbers per rectangle, its world `x0, y0,
     -- x1, y1` and its height `z`. `_floor_by_unit` maps a floor unit to its floor, so a later
     -- discovery keeps what a floor already knows.
@@ -243,6 +243,7 @@ return function(env)
         floor.max_y = max_y
         floor.min_z = base + lift
         floor.max_z = base + lift
+        floor.height = height
         floor.sample_z = base + height * 0.5
         floor.col0 = -math_floor(0.5 - min_x / CELL_SIZE)
         floor.col1 = math_floor(max_x / CELL_SIZE - 0.5)
@@ -280,6 +281,7 @@ return function(env)
             max_y = 0,
             min_z = 0,
             max_z = 0,
+            height = 0,
             sample_z = 0,
             col0 = 0,
             col1 = -1,
@@ -367,10 +369,12 @@ return function(env)
     -- ----------------------------------------------------------------------------
 
     --- Samples a floor's footprint a budget of cells further; run inside `pcall` by `_footprint_step`.
-    -- Every cell of a row is asked at its centre and at the middle of the volume's height. Each
-    -- stretch of cells inside becomes a run, which makes a rectangle of the row before that spans
-    -- the same columns a row deeper, or else starts a rectangle of its own. Raises when the engine
-    -- refuses the test.
+    -- Every cell of a row is asked at its centre and at the middle of the volume's height. A record
+    -- with a `nav_world` keeps only the cells inside that also hold navmesh within `nav_above` and
+    -- `nav_below` of that point, each such test counting as a cell of the budget. Each stretch of
+    -- cells kept becomes a run, which makes a rectangle of the row before that spans the same
+    -- columns a row deeper, or else starts a rectangle of its own. Raises when the engine refuses a
+    -- test.
     -- tab: floor floor record
     -- int: budget cells this call may sample before it finishes its row
     -- treturn: int cells sampled
@@ -379,6 +383,9 @@ return function(env)
         local vector3 = Vector3
         local volume_name = floor.volume_name
         local unit = floor.unit
+        local nav_world = floor.nav_world
+        local nav_above, nav_below = floor.nav_above, floor.nav_below
+        local on_navmesh = nav_world and GwNavQueries.triangle_from_position or nil
         local rects = floor.rects
         local n = floor.rect_count * 5
         local open, next_open = floor.open, floor.next_open
@@ -396,7 +403,20 @@ return function(env)
             local start = nil
 
             for col = col0, col1 + 1 do
-                if col <= col1 and is_inside(unit, volume_name, vector3((col + 0.5) * CELL_SIZE, y, z)) == true then
+                local kept = false
+
+                if col <= col1 then
+                    local point = vector3((col + 0.5) * CELL_SIZE, y, z)
+
+                    kept = is_inside(unit, volume_name, point) == true
+
+                    if kept and on_navmesh ~= nil then
+                        used = used + 1
+                        kept = on_navmesh(nav_world, point, nav_above, nav_below) ~= nil
+                    end
+                end
+
+                if kept then
                     if start == nil then
                         start = col
                     end
@@ -454,8 +474,9 @@ return function(env)
     --- The volume reader and the footprint sampler, shared with the Defend the Faithful shrine areas.
     -- `Radar_events.lua` samples the area a shrine grants its buff in the same way, from a record
     -- shaped like a floor's footprint part: `unit`, `volume_name`, `rects`, `rect_count`, the bounds,
-    -- `sample_z`, `col0`, `col1`, `row1`, `next_row`, `footprint_done`, `open`, `next_open`,
-    -- `open_count` and `cells`. Both raise when the engine refuses a call, so they run inside `pcall`.
+    -- `height`, `sample_z`, `col0`, `col1`, `row1`, `next_row`, `footprint_done`, `open`, `next_open`,
+    -- `open_count` and `cells`, and `nav_world`, `nav_above` and `nav_below` to keep only the cells
+    -- that hold navmesh. Both raise when the engine refuses a call, so they run inside `pcall`.
     _read_volume_footprint = _read_volume
     _sample_volume_footprint = _sample_rows
 
