@@ -1979,23 +1979,23 @@ do
     check(color_settings.marker_prefix_by_kind[KARNAK_KIND] == "enemy_boss_marker"
         and color_settings.marker_background_prefix_by_kind[KARNAK_KIND] == "enemy_boss_background",
         "Rodin Karnak does not take the boss colours")
-    check(color_settings.marker_fill_prefix_by_kind[KARNAK_KIND] == "enemy_rodin_karnak_skull"
+    check((color_settings.marker_fill_prefix_by_kind or {})[KARNAK_KIND] == "enemy_rodin_karnak_skull"
         and color_settings.marker_frame_prefix_by_kind[KARNAK_KIND] == nil
         and color_settings.marker_plate_prefix_by_kind[KARNAK_KIND] == nil,
         "Rodin Karnak's skull has no colour of its own, or his emblem left the boss colour")
 
     -- The runtime reads his skull from its own setting, white until it is saved, and no other kind's.
-    local skull = mod:get_marker_fill_color(KARNAK_KIND) or {}
+    local skull = mod.get_marker_fill_color and mod:get_marker_fill_color(KARNAK_KIND) or {}
     local skull_default = { skull[1], skull[2], skull[3], skull[4] }
 
     settings_store.enemy_rodin_karnak_skull_color = { 255, 7, 8, 9 }
     mod:invalidate_radar_color_cache()
 
-    local skull_saved = mod:get_marker_fill_color(KARNAK_KIND) or {}
+    local skull_saved = mod.get_marker_fill_color and mod:get_marker_fill_color(KARNAK_KIND) or {}
 
     check(skull_default[1] == 255 and skull_default[2] == 255 and skull_default[3] == 255 and skull_default[4] == 255
         and skull_saved[2] == 7 and skull_saved[4] == 9
-        and mod:get_marker_fill_color(TWINS_KIND) == nil and mod:get_marker_color(KARNAK_KIND)[2] ~= 7,
+        and mod.get_marker_fill_color ~= nil and mod:get_marker_fill_color(TWINS_KIND) == nil and (mod:get_marker_color(KARNAK_KIND) or {})[2] ~= 7,
         "Rodin Karnak's skull does not follow its own setting, white until saved")
 
     settings_store.enemy_rodin_karnak_skull_color = nil

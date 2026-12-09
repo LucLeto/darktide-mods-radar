@@ -402,7 +402,7 @@ do
         "Rodin Karnak does not own exactly his skull colour, titled as his, starting as the Scab colour's white")
     check(parent_id("enemy_boss_marker_color") ~= "show_rodin_karnak"
         and ColorSettings.marker_prefix_by_kind.enemy_rodin_karnak == "enemy_boss_marker"
-        and ColorSettings.marker_fill_prefix_by_kind.enemy_rodin_karnak == "enemy_rodin_karnak_skull",
+        and (ColorSettings.marker_fill_prefix_by_kind or {}).enemy_rodin_karnak == "enemy_rodin_karnak_skull",
         "Rodin Karnak's emblem left the boss colour, or his skull has no colour of its own")
     check(karnak_icon.icon == "content/ui/materials/icons/circumstances/six_one_01"
         and karnak_icon.icon_style ~= nil
@@ -1078,7 +1078,8 @@ do
     local karnak_style = karnak_option.icon_style
 
     legacy_mod:set("enemy_rodin_karnak_skull_color", { 255, 3, 2, 1 }, true)
-    check(karnak_option.icon_style == karnak_style and same_color(karnak_style.color, { 255, 7, 8, 9 }),
+    check(karnak_style ~= nil and karnak_option.icon_style == karnak_style
+        and same_color(karnak_style.color, { 255, 7, 8, 9 }),
         "Rodin Karnak's icon tint followed his skull colour")
 end
 
