@@ -2166,11 +2166,11 @@ do
     check(indicator_source:find('local ANGLE_SETTING_ID = "pox_gas_indicator_angle"' .. LF
         .. "local DEFAULT_ANGLE = 135" .. LF, 1, true) ~= nil
         and data_source:find('setting_id = "pox_gas_indicator_angle",' .. LF
-            .. '                                            type = "numeric",' .. LF
-            .. "                                            default_value = 135," .. LF
-            .. "                                            range = { 0, 359 }," .. LF
-            .. "                                            decimals_number = 0," .. LF
-            .. "                                            step_size_value = 1,", 1, true) ~= nil,
+            .. '                                    type = "numeric",' .. LF
+            .. "                                    default_value = 135," .. LF
+            .. "                                    range = { 0, 359 }," .. LF
+            .. "                                    decimals_number = 0," .. LF
+            .. "                                    step_size_value = 1,", 1, true) ~= nil,
         "the indicator's place is not a slider of 0 to 359 whole degrees that shares the indicator's default of 135")
 
     -- A colour per state under the indicator's toggle, in the order of the states; the indicator
@@ -2285,7 +2285,7 @@ local POX_GAS_TERM_BY_LANGUAGE = {
 }
 
 for _, key in ipairs({
-    "hazards_group",
+    "tab_hazards",
     "show_pox_gas_indicator",
     "show_pox_gas_indicator_tooltip",
     "pox_gas_indicator_angle",
@@ -2561,8 +2561,8 @@ do
         check(type(color) == "table" and color[1] >= 40 and color[1] <= 160,
             "the " .. family .. " patch colour is not translucent")
         check(data_source:find('setting_id = "' .. setting_id .. '",' .. LF
-            .. '                                    type = "checkbox",' .. LF
-            .. "                                    default_value = true,", 1, true) ~= nil,
+            .. '                            type = "checkbox",' .. LF
+            .. "                            default_value = true,", 1, true) ~= nil,
             setting_id .. " is not a checkbox that is on by default")
 
         for _, key in ipairs({ setting_id, setting_id .. "_tooltip", prefix .. "_color" }) do
@@ -2916,8 +2916,8 @@ do
 
         check(anchored, "the " .. prefix .. " colour is not under its own toggle")
         check(data_source:find('setting_id = "' .. setting_id .. '",' .. LF
-            .. '                                    type = "checkbox",' .. LF
-            .. "                                    default_value = true,", 1, true) ~= nil,
+            .. '                            type = "checkbox",' .. LF
+            .. "                            default_value = true,", 1, true) ~= nil,
             setting_id .. " is not a checkbox that is on by default")
         check(zones_source:find('mod:get("' .. setting_id .. '") ~= false', 1, true) ~= nil,
             "the hazard zones do not read " .. setting_id)
@@ -2977,7 +2977,7 @@ do
         end
     end
 
-    check(localization.hazard_barrel_blast_outline == nil, "the barrel blast outline still has texts in the Hazards group")
+    check(localization.hazard_barrel_blast_outline == nil, "the barrel blast outline still has texts in the Hazards tab")
 
     -- The blast zone hangs off each barrel marker, and tracking hands every target collection to the
     -- zone module, so an outline follows its marker onto and off the radar.
@@ -3059,7 +3059,7 @@ do
         true) ~= nil and floors_source:find("    function mod:get_electric_floor_patches()" .. LF, 1, true) ~= nil,
         "the hazard patch layer does not draw the electric floors")
 
-    -- One checkbox in the Hazards group, on by default, with its colour, and texts in every language.
+    -- One checkbox in the Hazards tab, on by default, with its colour, and texts in every language.
     local color = color_settings.default_color("radar_hazard_electric_floor") or { 0, 0, 0, 0 }
     local anchored = false
 
@@ -3071,8 +3071,8 @@ do
     check(color[1] > 0 and color[1] < 255 and color[4] > color[2] and color[4] > color[3],
         "the electric floors do not default to a translucent blue")
     check(data_source:find('setting_id = "show_hazard_electric_floors",' .. LF
-        .. '                                    type = "checkbox",' .. LF
-        .. "                                    default_value = true,", 1, true) ~= nil
+        .. '                            type = "checkbox",' .. LF
+        .. "                            default_value = true,", 1, true) ~= nil
         and floors_source:find('    local SETTING_ID = "show_hazard_electric_floors"' .. LF, 1, true) ~= nil,
         "the electric floors are not a checkbox that is on by default, read by the module")
 

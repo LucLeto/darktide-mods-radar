@@ -148,6 +148,7 @@ local EXPECTED_TABS = {
     { "general_group", "tab_general" },
     { "layout_group", "tab_layout" },
     { "pickups_group", "tab_pickups" },
+    { "hazards_group", "tab_hazards" },
     { "objectives_group", "tab_objectives" },
     { "expeditions_group", "tab_expeditions" },
     { "enemies_group", "tab_enemies" },
@@ -552,12 +553,12 @@ end
 
 check(parent_id("saferoute_icon_scale") == "saferoute_group", "the SafeRoute markers have no icon size slider")
 
--- The Hazards group follows Environment on the Pickups tab and holds what warns of a hazard: the
+-- The Hazards tab follows the Items tab and holds what warns of a hazard: the
 -- Pox Gas indicator with a colour per state and its place around the radar, the Pox Gas zones,
 -- one checkbox per hazard patch family in the order fire, gas, slime, the electrified floors, and
 -- one per hazard zone in the order Karnak Twins' mines, Voltaic Storm, Dust Vortex, Rodin Karnak's
 -- rings. Each is on by default and owns its colours, and each kept the setting id it had before the
--- group existed. A barrel's blast zone belongs to its marker in Environment.
+-- tab existed. A barrel's blast zone belongs to its marker in the Items tab's Environment.
 do
     local HAZARD_SETTINGS = {
         {
@@ -581,10 +582,10 @@ do
     local hazards_group = widget_by_id.hazards_group or {}
     local hazard_widgets = hazards_group.sub_widgets or {}
 
-    check(hazards_group.type == "group" and parent_id("hazards_group") == "pickups_group",
-        "the hazards are not a group of the Pickups tab")
+    check(hazards_group.type == "group" and hazards_group.title == "tab_hazards" and parent_id("hazards_group") == nil,
+        "the hazards are not a tab of their own")
     check(#hazard_widgets == #HAZARD_SETTINGS,
-        "the Hazards group holds " .. #hazard_widgets .. " settings instead of " .. #HAZARD_SETTINGS)
+        "the Hazards tab holds " .. #hazard_widgets .. " settings instead of " .. #HAZARD_SETTINGS)
 
     -- Each barrel marker owns its marker and highlight colours and then its blast zone, a dropdown
     -- with Off that is drawn while the barrel's fuse runs by default; DMF hides all of them while the
@@ -639,7 +640,7 @@ do
 
         check(widget.setting_id == setting_id and widget.type == "checkbox" and widget.default_value == true
             and widget.tooltip == setting_id .. "_tooltip",
-            setting_id .. " is not checkbox " .. index .. " of the Hazards group, on by default")
+            setting_id .. " is not checkbox " .. index .. " of the Hazards tab, on by default")
         check(table.concat(owned_ids, ",") == table.concat(expected, ",", 2),
             setting_id .. " owns " .. table.concat(owned_ids, ","))
     end
@@ -919,7 +920,7 @@ check(parent_id("show_player_tag_distance_text") == "show_player_tags"
 -- Layout keeps the order the tabs had.
 local ORDER = {
     layout_group = { "position_group", "radar_frame_group", "radar_colors_group", "radar_map_geometry_group", "nearby_highlight_group" },
-    pickups_group = { "common_pickups_group", "materials_group", "environment_group", "hazards_group", "deployables_group" },
+    pickups_group = { "common_pickups_group", "materials_group", "environment_group", "deployables_group" },
     objectives_group = { "mission_objective_group", "primary_objective_group", "secondary_objective_group", "martyr_s_skull_group", "event_group" },
     expeditions_group = { "expeditions_location_group", "expeditions_specific_group" },
 }

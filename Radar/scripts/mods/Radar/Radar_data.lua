@@ -1,6 +1,7 @@
 --- Radar's DMF mod data; the mod description and the whole settings menu.
 -- The returned table names the mod and declares every option widget. Each top-level group is one
--- native DMF tab (General, Layout, Pickups, Objectives, Expeditions, Enemies, Players and Debug).
+-- native DMF tab (General, Layout, Items, Hazards, Objectives, Expeditions, Enemies, Players,
+-- Respawn, Safe route and Debug).
 -- The widget tree is declared inline and then post-processed. Marker visibility checkboxes listed
 -- in `MARKER_DROPDOWN_PRESENTATIONS` become icon / off dropdowns (with their saved checkbox values
 -- migrated), the native colour widgets registered in `Radar_color_settings.lua` are added to the
@@ -2204,72 +2205,6 @@ return {
                             },
                         },
                         {
-                            setting_id = "hazards_group",
-                            type = "group",
-                            sub_widgets = {
-                                {
-                                    setting_id = "show_pox_gas_indicator",
-                                    type = "checkbox",
-                                    default_value = true,
-                                    sub_widgets = {
-                                        {
-                                            setting_id = "pox_gas_indicator_angle",
-                                            type = "numeric",
-                                            default_value = 135,
-                                            range = { 0, 359 },
-                                            decimals_number = 0,
-                                            step_size_value = 1,
-                                        },
-                                    },
-                                },
-                                {
-                                    setting_id = "show_pox_gas_floor",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_fire_patches",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_gas_patches",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_slime_patches",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_electric_floors",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_twin_mines",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_voltaic_storm",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_dust_vortex",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                                {
-                                    setting_id = "show_hazard_spillway_rings",
-                                    type = "checkbox",
-                                    default_value = true,
-                                },
-                            },
-                        },
-                        {
                             setting_id = "deployables_group",
                             type = "group",
                             sub_widgets = {
@@ -2300,6 +2235,73 @@ return {
                                     default_value = true,
                                 },
                             },
+                        },
+                    },
+                },
+                {
+                    setting_id = "hazards_group",
+                    title = "tab_hazards",
+                    type = "group",
+                    sub_widgets = {
+                        {
+                            setting_id = "show_pox_gas_indicator",
+                            type = "checkbox",
+                            default_value = true,
+                            sub_widgets = {
+                                {
+                                    setting_id = "pox_gas_indicator_angle",
+                                    type = "numeric",
+                                    default_value = 135,
+                                    range = { 0, 359 },
+                                    decimals_number = 0,
+                                    step_size_value = 1,
+                                },
+                            },
+                        },
+                        {
+                            setting_id = "show_pox_gas_floor",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_fire_patches",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_gas_patches",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_slime_patches",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_electric_floors",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_twin_mines",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_voltaic_storm",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_dust_vortex",
+                            type = "checkbox",
+                            default_value = true,
+                        },
+                        {
+                            setting_id = "show_hazard_spillway_rings",
+                            type = "checkbox",
+                            default_value = true,
                         },
                     },
                 },
