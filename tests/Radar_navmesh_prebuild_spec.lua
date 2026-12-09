@@ -47,7 +47,7 @@ local function new_harness(options)
     options = options or {}
 
     local harness = {
-        calls = { visual = 0, previous = {}, game_mode = 0 },
+        calls = { visual = 0, previous = {}, mechanism = 0 },
         info = {},
         spawner = options.spawner,
         alive = nil,
@@ -147,13 +147,30 @@ local function new_harness(options)
         },
     }, { __index = _G })
 
-    -- The Expedition game mode keeps its level spawner on its logic; `false` stands for one without.
+    -- The Expedition mechanism holds the level spawner for the whole mission; `false` stands for a
+    -- mechanism without one.
     if options.spawner ~= nil then
-        env._safe_game_mode = function()
-            calls.game_mode = calls.game_mode + 1
+        local mechanism = {}
+        local mechanism_manager = {}
 
-            return { _game_mode_logic = harness.spawner and { _levels_spawner = harness.spawner } or {} }
+        function mechanism:levels_spawner()
+            assert(self == mechanism, "the level spawner was asked for without its mechanism")
+
+            return harness.spawner or nil
         end
+
+        function mechanism_manager:current_mechanism()
+            calls.mechanism = calls.mechanism + 1
+            assert(self == mechanism_manager, "the mechanism was asked for without its manager")
+
+            if options.mechanism_failure then
+                error(options.mechanism_failure)
+            end
+
+            return mechanism
+        end
+
+        env.Managers.mechanism = mechanism_manager
     end
 
     local previous_get_mod = rawget(_G, "get_mod")
@@ -410,21 +427,31 @@ test("nothing is built while an Expedition section's navmesh is missing, baking 
     assert_equal(300, geometry.ax[1])
 end)
 
-test("a normal mission never reads the game mode, an unreadable level spawner builds as before", function()
+test("a normal mission never asks the mechanism, an unreadable level spawner builds as before", function()
     local harness = new_harness({ spawner = { _nav_data_created = "unused" } })
 
     harness.enter_mission()
     harness.draw(5)
     harness.draw(6)
     assert_equal(1, harness.calls.visual, "built once on entering")
-    assert_equal(0, harness.calls.game_mode, "a static navmesh needs no section check")
+    assert_equal(0, harness.calls.mechanism, "a static navmesh needs no section check")
 
     local without_spawner = new_harness({ dynamic_mesh_spawning = true, spawner = false })
 
     assert_equal(2, without_spawner.draw(5).count, "built on the first draw")
     without_spawner.draw(6)
     assert_equal(1, without_spawner.calls.visual, "and only once")
-    assert_true(without_spawner.calls.game_mode > 0, "the section check ran")
+    assert_true(without_spawner.calls.mechanism > 0, "the section check ran")
+
+    local failing = new_harness({
+        dynamic_mesh_spawning = true,
+        spawner = { _nav_data_created = "section 1" },
+        mechanism_failure = "no mechanism",
+    })
+
+    assert_equal(2, failing.draw(5).count, "built on the first draw while the mechanism fails")
+    failing.draw(6)
+    assert_equal(1, failing.calls.visual, "and only once")
 end)
 
 test("while profiling a build logs where it ran and its parts", function()

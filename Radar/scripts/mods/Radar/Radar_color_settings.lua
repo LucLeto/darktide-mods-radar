@@ -51,7 +51,7 @@ local AUSPEX_GREEN = _color(255, 0, 255, 0)
 
 --- Colour registry filled by the registration calls below and exported on `ColorSettings`.
 -- `marker_prefix_by_kind`, `marker_background_prefix_by_kind`, `marker_frame_prefix_by_kind`,
--- `marker_plate_prefix_by_kind`, `marker_highlight_prefix_by_kind` and
+-- `marker_plate_prefix_by_kind`, `marker_fill_prefix_by_kind`, `marker_highlight_prefix_by_kind` and
 -- `enemy_icon_prefix_by_kind` map a marker kind to a colour prefix. `default_by_prefix` holds each prefix's default colour and
 -- `color_setting_id_by_prefix` its native colour setting id, `highlight_prefixes` lists every
 -- highlight prefix, the opacity maps name legacy opacity settings that did not follow the
@@ -61,6 +61,7 @@ local marker_prefix_by_kind = {}
 local marker_background_prefix_by_kind = {}
 local marker_frame_prefix_by_kind = {}
 local marker_plate_prefix_by_kind = {}
+local marker_fill_prefix_by_kind = {}
 local marker_highlight_prefix_by_kind = {}
 local enemy_icon_prefix_by_kind = {}
 local default_by_prefix = {}
@@ -119,11 +120,12 @@ end
 -- `icon_prefix` is given (an icon prefix takes `icon_default` as its default). Optionally
 -- registers a background colour (`background_prefix`), a colour of its own for the objective
 -- frame and for the backplate behind it (`frame_prefix` and `plate_prefix`, for a framed kind
--- that is not part of the objective family) and a nearby highlight colour
+-- that is not part of the objective family), a colour of its own for the fill of an emblem, what its
+-- art cuts out (`fill_prefix`, with its widget's title, tooltip and anchor) and a nearby highlight colour
 -- (`supports_highlight`, named `<kind>_highlight` by default). `aliases` resolve to the
 -- same marker and highlight prefixes. Each registered colour gets its colour widget under
--- `anchor`; `shared` marks colours that other settings' markers use too, so they stay visible
--- while the anchor is off.
+-- `anchor`, the fill colour under `fill_anchor` when given; `shared` marks colours that other
+-- settings' markers use too, so they stay visible while the anchor is off.
 -- tab: descriptor marker colour descriptor
 local function _add_marker(descriptor)
     local kind = descriptor.kind
@@ -198,6 +200,19 @@ local function _add_marker(descriptor)
             tooltip = "marker_plate_color_slider_tooltip",
             label_role = "plate",
             label_prefix = descriptor.label_prefix,
+            shared = shared,
+        })
+    end
+
+    if descriptor.fill_prefix then
+        _add_default(descriptor.fill_prefix, descriptor.fill_default or default)
+        marker_fill_prefix_by_kind[kind] = descriptor.fill_prefix
+
+        _add_anchor(descriptor.fill_anchor or descriptor.anchor, {
+            prefix = descriptor.fill_prefix,
+            default = descriptor.fill_default or default,
+            title_prefix = descriptor.fill_title_prefix,
+            tooltip = descriptor.fill_tooltip,
             shared = shared,
         })
     end
@@ -348,8 +363,12 @@ _add_radar_color("show_player_coherency_annotation", "player_coherency_lost_flas
 -- Enemy icon, background and bracket colours, shared by many enemy kinds and anchored below.
 -- The boss background colour only tints the brackets of boss markers, which draw no background.
 -- Brackets of the other enemies used the background colour at a fixed opacity of 180 before they
--- got a colour of their own, so that is the bracket default. The boss colours serve all three
--- boss toggles, so they are `shared` and stay visible whichever boss is switched off.
+-- got a colour of their own, so that is the bracket default. The boss colours serve every boss
+-- toggle, so they are `shared` and stay visible whichever boss is switched off. The
+-- Poxwalker Spewer starts in the Tox green of the Poxburster but has a colour of its own, so a
+-- changed Tox colour leaves it as it is. Rodin Karnak's emblem takes the boss marker colour and his
+-- skull, which the emblem's art cuts out, a colour of its own under his toggle that starts as the
+-- white of the Scab enemies.
 _add_default("enemy_boss_marker", _color(255, 255, 64, 64))
 _add_default("enemy_boss_background", _color(220, 255, 0, 0))
 _add_default("enemy_background_marker", _color(220, 255, 0, 0))
@@ -360,6 +379,7 @@ _add_default("enemy_tox_marker", _color(255, 0, 255, 0))
 _add_default("enemy_mutator_marker", _color(255, 150, 190, 60))
 _add_default("enemy_armored_hound_marker", _color(255, 150, 150, 150))
 _add_default("enemy_renegade_flamer_marker", _color(255, 255, 102, 0))
+_add_default("enemy_poxwalker_spewer_marker", default_by_prefix.enemy_tox_marker)
 _add_default("enemy_horde_marker", _color(220, 255, 0, 0))
 
 _add_anchor("show_enemy_boss_vertical_arrows", {
@@ -422,6 +442,12 @@ _add_anchor("show_enemy_renegade_flamer", {
     prefix = "enemy_renegade_flamer_marker",
     default = default_by_prefix.enemy_renegade_flamer_marker,
     title_prefix = "enemy_renegade_flamer_color",
+    tooltip = "enemy_marker_color_slider_tooltip",
+})
+_add_anchor("show_enemy_chaos_poxwalker_spewer", {
+    prefix = "enemy_poxwalker_spewer_marker",
+    default = default_by_prefix.enemy_poxwalker_spewer_marker,
+    title_prefix = "enemy_poxwalker_spewer_color",
     tooltip = "enemy_marker_color_slider_tooltip",
 })
 _add_anchor("show_enemy_horde", {
@@ -491,6 +517,7 @@ _add_enemy_kinds("enemy_mutator_marker", {
 })
 _add_enemy_kind("enemy_chaos_armored_hound", "enemy_armored_hound_marker")
 _add_enemy_kind("enemy_renegade_flamer", "enemy_renegade_flamer_marker")
+_add_enemy_kind("enemy_chaos_poxwalker_spewer", "enemy_poxwalker_spewer_marker")
 _add_enemy_kinds("enemy_horde_marker", {
     "enemy_chaos_lesser_mutated_poxwalker",
     "enemy_chaos_mutated_poxwalker",
@@ -527,6 +554,18 @@ _add_marker({
     default = default_by_prefix.enemy_boss_marker,
     background_prefix = "enemy_boss_background",
     background_default = default_by_prefix.enemy_boss_background,
+})
+_add_marker({
+    kind = "enemy_rodin_karnak",
+    prefix = "enemy_boss_marker",
+    default = default_by_prefix.enemy_boss_marker,
+    background_prefix = "enemy_boss_background",
+    background_default = default_by_prefix.enemy_boss_background,
+    fill_prefix = "enemy_rodin_karnak_skull",
+    fill_default = default_by_prefix.enemy_scab_marker,
+    fill_anchor = "show_rodin_karnak",
+    fill_title_prefix = "enemy_rodin_karnak_skull_color",
+    fill_tooltip = "enemy_rodin_karnak_skull_color_slider_tooltip",
 })
 _add_marker({
     kind = "crate_unknown",
@@ -1028,6 +1067,16 @@ _add_marker({
     default = _color(255, 150, 190, 60),
     supports_highlight = true,
 })
+_add_marker({
+    kind = "saints_grudge_shrine",
+    anchor = "show_saints_grudge_shrine",
+    default = _color(255, 192, 160, 0),
+    supports_highlight = true,
+})
+-- The area a shrine grants Zeal Of The Faithful in, on the radar floor under its own toggle; the
+-- shrine's gold at an opacity below the hazard patches', so a hazard inside it stays readable.
+_add_radar_color("show_saints_grudge_shrine_area", "radar_saints_grudge_shrine_area", _color(80, 192, 160, 0),
+    "radar_saints_grudge_shrine_area_color")
 
 -- Respawn awareness. The defaults start from the colours Respawn Rewind draws its own markers
 -- in, so a player who turns the radar markers on recognises them, and they are Radar settings
@@ -1286,6 +1335,14 @@ function ColorSettings.install_runtime(mod)
     -- treturn: ?tab ARGB colour array
     function mod:get_marker_plate_color(kind, fallback)
         local prefix = kind and marker_plate_prefix_by_kind[kind] or nil
+        return self:get_configurable_color(prefix, fallback)
+    end
+
+    --- Returns the configured fill colour of a marker kind's emblem, or `fallback` when it has none.
+    -- The fill colours what the emblem's art cuts out, such as Rodin Karnak's skull.
+    -- treturn: ?tab ARGB colour array
+    function mod:get_marker_fill_color(kind, fallback)
+        local prefix = kind and marker_fill_prefix_by_kind[kind] or nil
         return self:get_configurable_color(prefix, fallback)
     end
 
@@ -1636,6 +1693,7 @@ ColorSettings.marker_prefix_by_kind = marker_prefix_by_kind
 ColorSettings.marker_background_prefix_by_kind = marker_background_prefix_by_kind
 ColorSettings.marker_frame_prefix_by_kind = marker_frame_prefix_by_kind
 ColorSettings.marker_plate_prefix_by_kind = marker_plate_prefix_by_kind
+ColorSettings.marker_fill_prefix_by_kind = marker_fill_prefix_by_kind
 ColorSettings.marker_highlight_prefix_by_kind = marker_highlight_prefix_by_kind
 ColorSettings.enemy_icon_prefix_by_kind = enemy_icon_prefix_by_kind
 ColorSettings.vanilla_objective_color = VANILLA_OBJECTIVE

@@ -115,6 +115,7 @@ local REQUIRED_PACKAGES = {
     "packages/ui/material_sets/circumstances",
     "packages/ui/views/expedition_view/expedition_view",
     "packages/content/live_events/saints/live_event_saints_ui_assets",
+    "packages/ui/views/mission_board_view/mission_board_view",
     "content/ui/materials/icons/notifications/tech_dropped",
 }
 
@@ -147,6 +148,7 @@ local EXPECTED_TABS = {
     { "general_group", "tab_general" },
     { "layout_group", "tab_layout" },
     { "pickups_group", "tab_pickups" },
+    { "hazards_group", "tab_hazards" },
     { "objectives_group", "tab_objectives" },
     { "expeditions_group", "tab_expeditions" },
     { "enemies_group", "tab_enemies" },
@@ -343,6 +345,123 @@ check(not shows("show_crates", "artwork", "crate_unknown_icon_marker_color")
 check(shows("show_enemy_chaos_armored_hound", "marked_icon", "enemy_armored_hound_marker_color")
     and shows("show_enemy_chaos_armored_hound", "icon_only", "enemy_armored_hound_marker_color"),
     "the armoured hound colour is hidden while the hound is shown")
+check(shows("show_enemy_chaos_poxwalker_spewer", "marked_icon", "enemy_poxwalker_spewer_marker_color")
+    and shows("show_enemy_chaos_poxwalker_spewer", "icon_only", "enemy_poxwalker_spewer_marker_color"),
+    "the Poxwalker Spewer colour is hidden while the Spewer is shown")
+check(shows("show_rodin_karnak", "icon", "enemy_rodin_karnak_skull_color")
+    and not shows("show_rodin_karnak", "off", "enemy_rodin_karnak_skull_color"),
+    "Rodin Karnak's skull colour is not shown only while he is")
+
+-- The Poxwalker Spewer follows the Poxburster among the Specialists, shown as an icon by default,
+-- in a colour of its own that starts as the Tox colour.
+do
+    local specialists = (widget_by_id.enemy_specials_group or {}).sub_widgets or {}
+    local follows_poxburster = false
+
+    for i = 2, #specialists do
+        if specialists[i].setting_id == "show_enemy_chaos_poxwalker_spewer" then
+            follows_poxburster = specialists[i - 1].setting_id == "show_enemy_chaos_poxwalker_bomber"
+        end
+    end
+
+    check(parent_id("show_enemy_chaos_poxwalker_spewer") == "enemy_specials_group" and follows_poxburster
+        and (widget_by_id.show_enemy_chaos_poxwalker_spewer or {}).default_value == "icon_only",
+        "the Poxwalker Spewer is not a Specialist after the Poxburster that is shown as an icon by default")
+    check(same_color((widget_by_id.enemy_poxwalker_spewer_marker_color or {}).default_value,
+        ColorSettings.default_color("enemy_tox_marker")),
+        "the Poxwalker Spewer colour does not start as the Tox colour")
+end
+
+-- Rodin Karnak follows the Karnak Twins among the Bosses as an Icon / Off dropdown shown by default,
+-- his emblem in the boss colour the other bosses share, which he does not own. He owns one colour,
+-- his skull's, which starts as the Scab colour's white.
+do
+    local bosses = (widget_by_id.enemy_bosses_group or {}).sub_widgets or {}
+    local follows_twins = false
+
+    for i = 2, #bosses do
+        if bosses[i].setting_id == "show_rodin_karnak" then
+            follows_twins = bosses[i - 1].setting_id == "show_karnak_twins"
+        end
+    end
+
+    local karnak = widget_by_id.show_rodin_karnak or {}
+    local karnak_icon = option_of("show_rodin_karnak", "icon") or {}
+
+    check(parent_id("show_rodin_karnak") == "enemy_bosses_group" and follows_twins
+        and karnak.type == "dropdown" and karnak.default_value == "icon" and #(karnak.options or {}) == 2
+        and option_of("show_rodin_karnak", "off") ~= nil and karnak.tooltip == "show_rodin_karnak_tooltip",
+        "Rodin Karnak is not an Icon / Off Boss dropdown after the Karnak Twins that is shown by default")
+
+    local skull_color = widget_by_id.enemy_rodin_karnak_skull_color or {}
+
+    check(#(karnak.sub_widgets or {}) == 1 and parent_id("enemy_rodin_karnak_skull_color") == "show_rodin_karnak"
+        and skull_color.type == "color"
+        and skull_color.title == "enemy_rodin_karnak_skull_color"
+        and skull_color.tooltip == "enemy_rodin_karnak_skull_color_slider_tooltip"
+        and same_color(skull_color.default_value, ColorSettings.default_color("enemy_scab_marker"))
+        and same_color(ColorSettings.default_color("enemy_rodin_karnak_skull"), { 255, 255, 255, 255 }),
+        "Rodin Karnak does not own exactly his skull colour, titled as his, starting as the Scab colour's white")
+    check(parent_id("enemy_boss_marker_color") ~= "show_rodin_karnak"
+        and ColorSettings.marker_prefix_by_kind.enemy_rodin_karnak == "enemy_boss_marker"
+        and (ColorSettings.marker_fill_prefix_by_kind or {}).enemy_rodin_karnak == "enemy_rodin_karnak_skull",
+        "Rodin Karnak's emblem left the boss colour, or his skull has no colour of its own")
+    check(karnak_icon.icon == "content/ui/materials/icons/circumstances/six_one_01"
+        and karnak_icon.icon_style ~= nil
+        and karnak_icon.icon_style == (option_of("show_karnak_twins", "icon") or {}).icon_style
+        and same_color(karnak_icon.icon_style.color, ColorSettings.default_color("enemy_boss_marker")),
+        "Rodin Karnak's option does not show his emblem in the boss colour the other bosses share")
+end
+
+-- The shrines of Defend the Faithful follow the Stolen Rations among the Event items as an Icon / Off
+-- dropdown shown by default. The option shows the game's horde mission icon in the shrine colour, and
+-- the shrine's marker and highlight colours hide with it.
+do
+    local events = (widget_by_id.event_group or {}).sub_widgets or {}
+    local follows_rations = false
+
+    for i = 2, #events do
+        if events[i].setting_id == "show_saints_grudge_shrine" then
+            follows_rations = events[i - 1].setting_id == "show_stolen_rations"
+        end
+    end
+
+    local shrine = widget_by_id.show_saints_grudge_shrine or {}
+    local shrine_icon = option_of("show_saints_grudge_shrine", "icon") or {}
+
+    check(parent_id("show_saints_grudge_shrine") == "event_group" and follows_rations
+        and shrine.type == "dropdown" and shrine.default_value == "icon" and #(shrine.options or {}) == 2
+        and option_of("show_saints_grudge_shrine", "off") ~= nil
+        and shrine.tooltip == "show_saints_grudge_shrine_tooltip",
+        "the Defend the Faithful shrines are not an Icon / Off Event dropdown after the Stolen Rations that is "
+            .. "shown by default")
+    check(shrine_icon.icon == "content/ui/materials/icons/mission_types/mission_type_horde"
+        and shrine_icon.icon_style ~= nil
+        and same_color(shrine_icon.icon_style.color, ColorSettings.default_color("saints_grudge_shrine_marker")),
+        "the shrine option does not show the horde mission icon in the shrine colour")
+    check(shows("show_saints_grudge_shrine", "icon", "saints_grudge_shrine_marker_color")
+        and shows("show_saints_grudge_shrine", "icon", "saints_grudge_shrine_highlight_color")
+        and not shows("show_saints_grudge_shrine", "off", "saints_grudge_shrine_marker_color"),
+        "the shrine colours are not shown only while the shrines are")
+
+    -- The area a shrine grants Zeal Of The Faithful in is a checkbox under the shrines, on by default
+    -- and shown while they are, with its translucent gold under it.
+    local area = widget_by_id.show_saints_grudge_shrine_area or {}
+    local area_color = widget_by_id.radar_saints_grudge_shrine_area_color or {}
+    local area_default = area_color.default_value or {}
+
+    check(parent_id("show_saints_grudge_shrine_area") == "show_saints_grudge_shrine"
+        and area.type == "checkbox" and area.default_value == true
+        and area.tooltip == "show_saints_grudge_shrine_area_tooltip"
+        and shows("show_saints_grudge_shrine", "icon", "show_saints_grudge_shrine_area")
+        and not shows("show_saints_grudge_shrine", "off", "show_saints_grudge_shrine_area"),
+        "the shrine area is not a checkbox under the shrines that is on by default and shown while they are")
+    check(parent_id("radar_saints_grudge_shrine_area_color") == "show_saints_grudge_shrine_area"
+        and area_color.type == "color"
+        and (area_default[1] or 255) < 255 and area_default[2] == 192 and area_default[3] == 160
+        and area_default[4] == 0,
+        "the shrine area colour is not a translucent shrine gold under its checkbox")
+end
 check(parent_id("enemy_horde_marker_color") == "show_enemy_horde", "the horde colour is not under the horde marker")
 check(shows("show_mission_objective_hacking", "icon_distance", "mission_objective_hacking_marker_color"),
     "the hacking terminal colour is hidden in icon and distance mode")
@@ -434,12 +553,12 @@ end
 
 check(parent_id("saferoute_icon_scale") == "saferoute_group", "the SafeRoute markers have no icon size slider")
 
--- The Hazards group follows Environment on the Pickups tab and holds what warns of a hazard: the
+-- The Hazards tab follows the Items tab and holds what warns of a hazard: the
 -- Pox Gas indicator with a colour per state and its place around the radar, the Pox Gas zones,
 -- one checkbox per hazard patch family in the order fire, gas, slime, the electrified floors, and
 -- one per hazard zone in the order Karnak Twins' mines, Voltaic Storm, Dust Vortex, Rodin Karnak's
 -- rings. Each is on by default and owns its colours, and each kept the setting id it had before the
--- group existed. A barrel's blast zone belongs to its marker in Environment.
+-- tab existed. A barrel's blast zone belongs to its marker in the Items tab's Environment.
 do
     local HAZARD_SETTINGS = {
         {
@@ -463,10 +582,10 @@ do
     local hazards_group = widget_by_id.hazards_group or {}
     local hazard_widgets = hazards_group.sub_widgets or {}
 
-    check(hazards_group.type == "group" and parent_id("hazards_group") == "pickups_group",
-        "the hazards are not a group of the Pickups tab")
+    check(hazards_group.type == "group" and hazards_group.title == "tab_hazards" and parent_id("hazards_group") == nil,
+        "the hazards are not a tab of their own")
     check(#hazard_widgets == #HAZARD_SETTINGS,
-        "the Hazards group holds " .. #hazard_widgets .. " settings instead of " .. #HAZARD_SETTINGS)
+        "the Hazards tab holds " .. #hazard_widgets .. " settings instead of " .. #HAZARD_SETTINGS)
 
     -- Each barrel marker owns its marker and highlight colours and then its blast zone, a dropdown
     -- with Off that is drawn while the barrel's fuse runs by default; DMF hides all of them while the
@@ -521,7 +640,7 @@ do
 
         check(widget.setting_id == setting_id and widget.type == "checkbox" and widget.default_value == true
             and widget.tooltip == setting_id .. "_tooltip",
-            setting_id .. " is not checkbox " .. index .. " of the Hazards group, on by default")
+            setting_id .. " is not checkbox " .. index .. " of the Hazards tab, on by default")
         check(table.concat(owned_ids, ",") == table.concat(expected, ",", 2),
             setting_id .. " owns " .. table.concat(owned_ids, ","))
     end
@@ -801,7 +920,7 @@ check(parent_id("show_player_tag_distance_text") == "show_player_tags"
 -- Layout keeps the order the tabs had.
 local ORDER = {
     layout_group = { "position_group", "radar_frame_group", "radar_colors_group", "radar_map_geometry_group", "nearby_highlight_group" },
-    pickups_group = { "common_pickups_group", "materials_group", "environment_group", "hazards_group", "deployables_group" },
+    pickups_group = { "common_pickups_group", "materials_group", "environment_group", "deployables_group" },
     objectives_group = { "mission_objective_group", "primary_objective_group", "secondary_objective_group", "martyr_s_skull_group", "event_group" },
     expeditions_group = { "expeditions_location_group", "expeditions_specific_group" },
 }
@@ -833,6 +952,7 @@ local legacy_store = {
     show_crates = false,
     show_explosive_barrels = true,
     show_medical_crate_deployable = false,
+    show_monstrosities = false,
     nearby_highlight_common_pickups = true,
     nearby_highlight_materials = false,
     unrelated_setting = "kept",
@@ -869,6 +989,9 @@ check(legacy_store.nearby_highlight_deployables == "off",
 -- Stimm Supply crates used to be drawn as Medical Crates, so hiding those hid both.
 check(legacy_store.show_medical_crate_deployable == "off" and legacy_store.show_stimm_supply_deployable == "off",
     "the Stimm Supply appeared on a profile that hid Medical Crates")
+-- Rodin Karnak used to be drawn as a Monstrosity, so hiding those hid him too.
+check(legacy_store.show_monstrosities == "off" and legacy_store.show_rodin_karnak == "off",
+    "Rodin Karnak appeared on a profile that hid Monstrosities")
 check(legacy_store.unrelated_setting == "kept", "an unrelated setting was touched")
 
 local before_reload = copy(legacy_store)
@@ -894,6 +1017,32 @@ load_data(medical_crate_shown_store)
 check(stimm_saved_store.show_stimm_supply_deployable == "icon", "hiding Medical Crates hid a saved Stimm Supply")
 check(medical_crate_shown_store.show_stimm_supply_deployable == nil,
     "a shown Medical Crate saved the Stimm Supply setting")
+
+-- Only a never saved Rodin Karnak follows the Monstrosities, and only while they are hidden. Where
+-- nothing is saved, DMF saves the dropdown's default next; a saved setting is never touched.
+do
+    local karnak_default = (widget_by_id.show_rodin_karnak or {}).default_value
+
+    for _, case in ipairs({
+        { monstrosities = false, saved = "off", result = "off" },
+        { monstrosities = "off", saved = "off", result = "off" },
+        { monstrosities = true, result = "icon" },
+        { monstrosities = "icon", result = "icon" },
+        { result = "icon" },
+        { monstrosities = "off", karnak = "icon", saved = "icon", result = "icon" },
+        { monstrosities = false, karnak = "icon", saved = "icon", result = "icon" },
+        { monstrosities = "icon", karnak = "off", saved = "off", result = "off" },
+        { monstrosities = true, karnak = "off", saved = "off", result = "off" },
+    }) do
+        local store = { show_monstrosities = case.monstrosities, show_rodin_karnak = case.karnak }
+        local label = "show_monstrosities = " .. tostring(case.monstrosities) .. " with show_rodin_karnak = "
+            .. tostring(case.karnak)
+
+        load_data(store)
+        check(store.show_rodin_karnak == case.saved and (store.show_rodin_karnak or karnak_default) == case.result,
+            label .. " saved Rodin Karnak as " .. tostring(store.show_rodin_karnak))
+    end
+end
 
 -- Only a never saved Deployed Items highlight on a profile that still has the checkboxes is switched off.
 local deployables_saved_store = { nearby_highlight_event = false, nearby_highlight_deployables = "highlight" }
@@ -942,6 +1091,50 @@ check(icon_option.icon_style ~= icon_style and same_color(icon_option.icon_style
     "the crate icon tint does not follow its colour setting")
 check(artwork_option.icon_style == artwork_style, "the untinted artwork icon changed with the icon colour")
 
+-- The Poxwalker Spewer's options follow its own colour, the Poxburster's the Tox colour.
+do
+    local spewer = find_widget(legacy_data.options.widgets, "show_enemy_chaos_poxwalker_spewer")
+    local poxburster = find_widget(legacy_data.options.widgets, "show_enemy_chaos_poxwalker_bomber")
+    local spewer_option = spewer and spewer.options[1] or {}
+    local poxburster_option = poxburster and poxburster.options[1] or {}
+    local poxburster_style = poxburster_option.icon_style
+
+    check(spewer_option.icon_style and same_color(spewer_option.icon_style.color,
+        ColorSettings.default_color("enemy_tox_marker")),
+        "the Poxwalker Spewer icon is not tinted with the Tox colour at first")
+
+    legacy_mod:set("enemy_poxwalker_spewer_marker_color", { 255, 9, 8, 7 }, true)
+    check(same_color((spewer_option.icon_style or {}).color, { 255, 9, 8, 7 })
+        and poxburster_option.icon_style == poxburster_style,
+        "the Poxwalker Spewer icon tint does not follow its own colour, or the Poxburster's followed it")
+
+    local spewer_style = spewer_option.icon_style
+
+    legacy_mod:set("enemy_tox_marker_color", { 255, 4, 5, 6 }, true)
+    check(same_color((poxburster_option.icon_style or {}).color, { 255, 4, 5, 6 })
+        and spewer_option.icon_style == spewer_style,
+        "the Poxburster icon tint does not follow the Tox colour, or the Poxwalker Spewer's followed it")
+end
+
+-- Rodin Karnak's option follows the boss colour together with the other bosses, never his skull colour.
+do
+    local karnak = find_widget(legacy_data.options.widgets, "show_rodin_karnak")
+    local twins = find_widget(legacy_data.options.widgets, "show_karnak_twins")
+    local karnak_option = karnak and karnak.options[1] or {}
+
+    legacy_mod:set("enemy_boss_marker_color", { 255, 7, 8, 9 }, true)
+    check(same_color((karnak_option.icon_style or {}).color, { 255, 7, 8, 9 })
+        and karnak_option.icon_style == (twins and twins.options[1] or {}).icon_style,
+        "Rodin Karnak's icon tint does not follow the boss colour with the other bosses")
+
+    local karnak_style = karnak_option.icon_style
+
+    legacy_mod:set("enemy_rodin_karnak_skull_color", { 255, 3, 2, 1 }, true)
+    check(karnak_style ~= nil and karnak_option.icon_style == karnak_style
+        and same_color(karnak_style.color, { 255, 7, 8, 9 }),
+        "Rodin Karnak's icon tint followed his skull colour")
+end
+
 -- --------------------------------------------------------------------------------------------
 -- The runtime reads native colours and migrates old highlight and bracket settings on them.
 -- --------------------------------------------------------------------------------------------
@@ -984,6 +1177,24 @@ check(same_color(runtime_store.pickup_grenade_highlight_color, { 5, 6, 7, 8 }),
     "a customised highlight colour was overwritten by the old highlight settings")
 check(runtime_store.nearby_highlight_opacity == nil and runtime_store.nearby_highlight_use_custom_color == nil,
     "the old highlight settings were kept after migrating")
+
+-- The Poxwalker Spewer starts in the Tox colour, then follows its own colour and never the Tox colour.
+do
+    local tox_default = ColorSettings.default_by_prefix.enemy_tox_marker
+
+    check(same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_spewer"), tox_default),
+        "the Poxwalker Spewer is not drawn in the Tox colour at first")
+
+    runtime_mod:set("enemy_tox_marker_color", { 255, 1, 2, 3 }, true)
+    check(same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_bomber"), { 255, 1, 2, 3 })
+        and same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_spewer"), tox_default),
+        "a changed Tox colour does not recolour the Poxburster, or recolours the Poxwalker Spewer")
+
+    runtime_mod:set("enemy_poxwalker_spewer_marker_color", { 255, 9, 8, 7 }, true)
+    check(same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_spewer"), { 255, 9, 8, 7 })
+        and same_color(runtime_mod:get_enemy_radar_icon_color("enemy_chaos_poxwalker_bomber"), { 255, 1, 2, 3 }),
+        "a changed Poxwalker Spewer colour does not recolour the Spewer, or recolours the Poxburster")
+end
 
 if #problems > 0 then
     for i = 1, #problems do

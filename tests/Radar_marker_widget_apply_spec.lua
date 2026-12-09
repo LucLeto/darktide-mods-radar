@@ -4,6 +4,8 @@
 -- `draw_marker_widget`. Each layer a target shows is drawn in that target's colour, faded by the
 -- share of its opacity a target's height keeps, a widget the pool hands from target to target
 -- draws exactly what a fresh widget draws, and a layer the target does not show is left untouched.
+-- An emblem's fill is centred on its icon as the icon is drawn, by its ratio, one layer below it and
+-- above threat layers lowered by a render layer, and takes the share of its opacity the icon is drawn with.
 
 local HUD_PATH = "Radar/scripts/mods/Radar/ui/Radar_hud_element.lua"
 local UI_SCALE = 4 / 3
@@ -17,8 +19,8 @@ local MARKED_RING = "content/ui/materials/backgrounds/scanner/scanner_map_marker
 local ARROW_SIZE_RATIO = 0.34
 local ARROW_CENTRE_RATIO = 0.885
 local ARROW_MIN_SIZE = 6
-local LAYERS = { "radius_icon", "flash_icon", "marked_ring", "plate_icon", "ring_icon", "icon", "glyph_icon",
-    "overlay_icon", "title_icon", "arrow_icon" }
+local LAYERS = { "radius_icon", "flash_icon", "marked_ring", "plate_icon", "ring_icon", "fill_icon", "icon",
+    "glyph_icon", "overlay_icon", "title_icon", "arrow_icon" }
 
 local function assert_equal(expected, actual, message)
     if expected ~= actual then
@@ -287,6 +289,8 @@ local function full_case()
             color = { 255, 11, 12, 13 },
             plate_icon = "plate",
             plate_color = { 254, 21, 22, 23 },
+            fill_icon = "fill",
+            fill_color = { 251, 51, 52, 53 },
             overlay_icon = "overlay",
             overlay_color = { 253, 31, 32, 33 },
             title_icon = "title",
@@ -306,7 +310,8 @@ end
 
 --- The colour each layer is drawn in, by the marker's own rules.
 -- A target that fades with its height difference keeps that share of every layer's opacity,
--- rounded to a whole alpha, after a mastiff pin has taken the fill.
+-- rounded to a whole alpha, after a mastiff pin has taken the fill. An emblem's fill takes the share of
+-- its opacity the icon is drawn with.
 local function expected_colors(visual, target)
     local pinned = target ~= nil and target.disabled_by_mastiff == true
     local elevation_alpha = target ~= nil and target.elevation_alpha or nil
@@ -329,11 +334,17 @@ local function expected_colors(visual, target)
         return scaled(copy)
     end
 
+    local icon = faded(visual.color or WHITE)
+    local fill = clone(visual.fill_color or WHITE)
+
+    fill[1] = math.max(0, math.min(255, math.floor((fill[1] or 255) * icon[1] / 255 + 0.5)))
+
     return {
-        icon = faded(visual.color or WHITE),
+        icon = icon,
         plate = scaled(visual.plate_color or WHITE),
         ring = scaled(visual.ring_color or WHITE),
         flash = scaled(visual.flash_color or WHITE),
+        fill = fill,
         overlay = faded(visual.overlay_color or WHITE),
         title = scaled(visual.color or WHITE),
         radius = scaled(visual.radius_color or visual.color or WHITE),
@@ -367,7 +378,7 @@ test("each layer a target shows is drawn in its own colour, in pass order", func
 
     local records = harness.draw(widget)
     local colors = expected_colors(case.visual, case.target)
-    local order = { "radius", "plate", "icon", "overlay", "title", ARROW_UP }
+    local order = { "radius", "plate", "fill", "icon", "overlay", "title", ARROW_UP }
 
     assert_equal(#order, #records, "bitmap count")
 
@@ -398,6 +409,7 @@ test("an enemy pinned by a mastiff is drawn without fill", function()
 
     assert_equal("0,11,12,13", drawn_color(records, "icon"), "icon")
     assert_equal("0,31,32,33", drawn_color(records, "overlay"), "overlay")
+    assert_equal(nil, drawn_color(records, "fill"), "an emblem's fill under a pinned icon")
     assert_equal("254,21,22,23", drawn_color(records, "plate"), "plate keeps its fill")
     assert_equal("255,11,12,13", drawn_color(records, "title"), "title keeps its fill")
 end)
@@ -419,6 +431,7 @@ test("a target that fades with its height draws every layer with that share of i
     assert_equal("172,11,12,13", drawn_color(records, "icon"), "icon")
     assert_equal("0,21,22,23", drawn_color(records, "plate"), "a transparent plate stays transparent")
     assert_equal("171,31,32,33", drawn_color(records, "overlay"), "overlay")
+    assert_equal("169,51,52,53", drawn_color(records, "fill"), "an emblem's fill fading with its icon")
     assert_equal("172,11,12,13", drawn_color(records, "title"), "title")
     assert_equal("170,41,42,43", drawn_color(records, "radius"), "radius ring")
     assert_equal("135,10,20,30", drawn_color(records, ARROW_UP), "vertical arrow")
@@ -459,6 +472,7 @@ test("a target that fades with its height draws every layer with that share of i
 
     assert_equal("0,11,12,13", drawn_color(records, "icon"), "pinned and faded icon")
     assert_equal("0,31,32,33", drawn_color(records, "overlay"), "pinned and faded overlay")
+    assert_equal(nil, drawn_color(records, "fill"), "a fill under a pinned and faded icon")
     assert_equal("128,255,255,255", drawn_color(records, MARKED_RING), "marked ring")
 
     -- The same widget, handed to a target at the player's height, draws at full opacity again.
@@ -467,6 +481,7 @@ test("a target that fades with its height draws every layer with that share of i
     records = harness.draw(widget)
 
     assert_equal("255,11,12,13", drawn_color(records, "icon"), "icon after the fade")
+    assert_equal("251,51,52,53", drawn_color(records, "fill"), "fill after the fade")
     assert_equal("252,41,42,43", drawn_color(records, "radius"), "radius ring after the fade")
     assert_equal("200,10,20,30", drawn_color(records, ARROW_UP), "vertical arrow after the fade")
     assert_equal("255,255,255,255", drawn_color(records, MARKED_RING), "marked ring after the fade")
@@ -481,14 +496,16 @@ test("a layer the target does not show is left untouched", function()
     local before = clone(widget.style)
 
     apply(harness, widget, {
-        visual = { icon = "icon", color = { 255, 1, 2, 3 }, plate_icon = "", overlay_icon = "", title_icon = "" },
+        visual = { icon = "icon", color = { 255, 1, 2, 3 }, plate_icon = "", fill_icon = "", overlay_icon = "",
+            title_icon = "" },
         target = { kind = ITEM_KIND },
         icon_size = 30,
         x = 40,
         y = 60,
     })
 
-    local untouched = { "radius_icon", "plate_icon", "glyph_icon", "overlay_icon", "title_icon", "arrow_icon" }
+    local untouched = { "radius_icon", "plate_icon", "fill_icon", "glyph_icon", "overlay_icon", "title_icon",
+        "arrow_icon" }
 
     for i = 1, #untouched do
         local layer = untouched[i]
@@ -844,6 +861,98 @@ test("an icon scale draws the base icon smaller and centred, every other layer o
     assert_equal(100, widget.style.icon.offset[1], "a reused widget kept the icon's inset")
 end)
 
+test("an emblem's fill is centred on its icon as drawn, by its ratio, one layer below it, fading with it", function()
+    local harness = new_harness()
+
+    for _, icon_size in ipairs({ 6, 10, 13, 17, 24, 25, 40 }) do
+        for _, icon_scale in ipairs({ false, 0.75 }) do
+            local label = "size " .. icon_size .. (icon_scale and " at three quarters" or "")
+            local widget = harness.new_widget(1)
+            local visual = {
+                icon = "icon",
+                color = { 255, 255, 64, 64 },
+                size = 16,
+                fill_icon = "fill",
+                fill_color = { 255, 255, 255, 255 },
+                fill_base_size = 29,
+                icon_scale = icon_scale or nil,
+            }
+
+            apply(harness, widget, { visual = visual, target = { kind = BOSS_KIND }, icon_size = icon_size, z = 15 })
+
+            local icon_style = widget.style.icon
+            local fill_style = widget.style.fill_icon
+            local drawn = icon_style.size[1]
+            local margin = math.floor(drawn * (29 / 16 - 1) * 0.5 + 0.5)
+
+            assert_equal(drawn + margin * 2, fill_style.size[1], label .. " fill width")
+            assert_equal(fill_style.size[1], fill_style.size[2], label .. " fill is not square")
+            assert_equal(icon_style.offset[1] - margin, fill_style.offset[1], label .. " fill left edge")
+            assert_equal(icon_style.offset[2] - margin, fill_style.offset[2], label .. " fill top edge")
+            assert_equal(icon_style.offset[3] - 1, fill_style.offset[3], label .. " fill layer")
+            assert_equal("255,255,255,255", color_text(fill_style.color), label .. " fill colour")
+
+            local records = harness.draw(widget)
+
+            assert_equal("bitmap fill", records[1]:match("^%S+ %S+"), label .. " the fill is not drawn first")
+            assert_equal("bitmap icon", records[2]:match("^%S+ %S+"), label .. " the icon is not drawn over the fill")
+        end
+    end
+
+    -- Without a base size of its own the fill takes the icon's box; a widget handed on draws none.
+    local widget = harness.new_widget(1)
+
+    apply(harness, widget, { visual = { icon = "icon", size = 16, fill_icon = "fill" }, target = { kind = BOSS_KIND },
+        icon_size = 24 })
+    assert_equal(24, widget.style.fill_icon.size[1], "a fill without a base size is not the icon's size")
+    assert_equal(100, widget.style.fill_icon.offset[1], "a fill without a base size is not on the icon")
+
+    apply(harness, widget, { visual = { icon = "icon", size = 16 }, target = { kind = BOSS_KIND }, icon_size = 24 })
+    assert_equal(1, #harness.draw(widget), "a reused widget kept the fill")
+
+    -- The fill takes the share of its opacity the icon is drawn with, and is left out under an invisible icon.
+    for _, case in ipairs({
+        { label = "a see-through icon colour", color = { 200, 255, 64, 64 }, fill = "200,255,255,255" },
+        { label = "a height fade", color = { 255, 255, 64, 64 }, target = { elevation_alpha = 0.99 },
+            fill = "252,255,255,255" },
+        { label = "a see-through fill under a height fade", color = { 255, 255, 64, 64 },
+            fill_color = { 128, 255, 255, 255 }, target = { elevation_alpha = 0.5 }, fill = "64,255,255,255" },
+        { label = "a mastiff pin", color = { 255, 255, 64, 64 }, target = { disabled_by_mastiff = true } },
+    }) do
+        local target = case.target or {}
+
+        target.kind = BOSS_KIND
+        apply(harness, widget, { visual = { icon = "icon", color = case.color, size = 16, fill_icon = "fill",
+            fill_color = case.fill_color or { 255, 255, 255, 255 }, fill_base_size = 29 }, target = target,
+            icon_size = 24 })
+
+        local records = harness.draw(widget)
+
+        assert_equal(case.fill, drawn_color(records, "fill"), case.label .. " fill colour")
+        assert_equal(case.fill and 2 or 1, #records, case.label .. " bitmap count")
+    end
+
+    -- Under threat layers lowered by a boss's render layer the fill keeps the layer below its icon.
+    local framed = harness.new_widget(1)
+
+    apply(harness, framed, {
+        visual = { icon = "icon", size = 16, fill_icon = "fill", fill_base_size = 29, icon_scale = 0.75,
+            plate_icon = "plate", plate_base_size = 32, ring_icon = "ring", ring_base_size = 32,
+            decoration_layer_drop = 5 },
+        target = { kind = BOSS_KIND, render_layer = 5 },
+        icon_size = 24,
+        z = 15,
+    })
+
+    local framed_style = framed.style
+
+    assert_equal(14, framed_style.fill_icon.offset[3], "the fill under threat layers left the layer below its icon")
+    assert_equal(true, framed_style.fill_icon.offset[3] > framed_style.ring_icon.offset[3],
+        "the fill is not above the threat frame")
+    assert_equal(true, framed_style.fill_icon.offset[3] > framed_style.plate_icon.offset[3],
+        "the fill is not above the threat backplate")
+end)
+
 test("a widget handed from target to target draws what a fresh widget draws", function()
     local harness = new_harness()
     local reused = harness.new_widget(1)
@@ -885,6 +994,10 @@ test("a widget handed from target to target draws what a fresh widget draws", fu
             flash_icon = chance(0.3) and "flash" or (chance(0.2) and "" or nil),
             flash_color = chance(0.7) and random_color() or nil,
             flash_base_size = chance(0.5) and random_int(8, 48) or nil,
+            fill_icon = chance(0.3) and "fill" or (chance(0.2) and "" or nil),
+            fill_color = chance(0.7) and random_color() or nil,
+            fill_base_size = chance(0.5) and random_int(8, 48) or nil,
+            icon_scale = chance(0.2) and 0.75 or nil,
             decoration_layer_drop = chance(0.3) and random_int(0, 6) or nil,
             overlay_icon = chance(0.4) and "overlay" or (chance(0.2) and "" or nil),
             overlay_color = chance(0.7) and random_color() or nil,
@@ -932,6 +1045,11 @@ test("a widget handed from target to target draws what a fresh widget draws", fu
         end
 
         local colors = expected_colors(visual, case.target)
+        local drawn_icon = drawn_color(reused_records, "icon")
+
+        if drawn_icon ~= nil and tonumber(drawn_icon:match("^(%d+)")) == 0 then
+            assert_equal(nil, drawn_color(reused_records, "fill"), "case " .. i .. " a fill under an invisible icon")
+        end
 
         for material, color in pairs(colors) do
             local drawn = drawn_color(reused_records, material)

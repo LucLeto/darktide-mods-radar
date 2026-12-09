@@ -1,8 +1,9 @@
 -- Hazard zones: the Karnak Twins' mines, Voltaic Storm strikes, Dust Vortices and barrel blasts as
 -- circles on the radar floor. Installs the real module into a fake shared environment with game
 -- objects shaped like the game's (a mine's projectile effect and damage extensions, an Expedition's
--- running events, vortex and hazard prop extensions), loads the real hazard layer and the clipper
--- against a recording `Gui.triangle` and `UIRenderer.draw_texture`, and runs both together.
+-- running environmental modifiers, vortex and hazard prop extensions), loads the real hazard layer
+-- and the clipper against a recording `Gui.triangle` and `UIRenderer.draw_texture`, and runs both
+-- together.
 
 local MODULE_PATH = "Radar/scripts/mods/Radar/Radar_hazard_zones.lua"
 local RENDERER_PATH = "Radar/scripts/mods/Radar/ui/Radar_hazard_patch_renderer.lua"
@@ -126,8 +127,8 @@ local function new_harness(options)
     options = options or {}
 
     local settings = options.settings or {}
-    local calls = { system = 0, game_mode = 0, game_mode_name = 0, require = 0, has_extension = 0, position = 0,
-        breed = 0, field = 0 }
+    local calls = { system = 0, game_mode = 0, game_mode_name = 0, handler = 0, require = 0, has_extension = 0,
+        position = 0, breed = 0, field = 0 }
     local harness = {
         settings = settings,
         calls = calls,
@@ -162,7 +163,16 @@ local function new_harness(options)
     }
     local mod = { on_disabled = options.on_disabled }
 
-    harness.game_mode = { _game_mode_logic = { _active_events = harness.events } }
+    -- The game mode hands out its environmental modifier handler, which keeps the running modifiers.
+    harness.modifiers_handler = { _active_environmental_modifiers = harness.events }
+    harness.game_mode = {
+        get_environmental_modifiers_handler = function(self)
+            calls.handler = calls.handler + 1
+            assert(self == harness.game_mode, "the handler was asked for without its game mode")
+
+            return harness.modifiers_handler
+        end,
+    }
 
     function mod:get(setting_id)
         return settings[setting_id]
@@ -330,12 +340,12 @@ local function new_harness(options)
         return { unit = unit, extension = { _projectile_template = template, _unit = unit } }
     end
 
-    --- Adds a running Expedition event with strike entries, and returns its entry list.
-    -- ?number: radius the event's strike radius, nil for an event without settings
+    --- Adds a running Expedition environmental modifier with strike entries, and returns its entry list.
+    -- ?number: radius the modifier's strike radius, nil for a modifier without settings
     function harness.add_event(radius)
         local entries = {}
         local event = {
-            event_name = "lightning_strikes_targeted_random_player",
+            environmental_modifier_name = "lightning_strikes_targeted_random_player",
             data = { dynamic_unit_spawning = entries },
         }
 
@@ -828,9 +838,10 @@ test("outside an Expedition no event is read, and the game mode is asked once", 
     harness.scan(1.4, false)
     assert_equal(3, harness.calls.game_mode_name, "game mode name lookups outside an Expedition")
     assert_equal(0, harness.calls.game_mode, "game mode lookups outside an Expedition")
+    assert_equal(0, harness.calls.handler, "handler lookups outside an Expedition")
     assert_nil(harness.zones(), "a strike outside an Expedition")
 
-    -- In an Expedition the logic is looked up once and kept.
+    -- In an Expedition the environmental modifier handler is asked for once and kept.
     local expedition = new_harness({ game_mode_name = "expedition" })
     local strikes = expedition.add_event(5)
 
@@ -839,6 +850,7 @@ test("outside an Expedition no event is read, and the game mode is asked once", 
     expedition.scan(1.1, false)
     expedition.scan(1.2, false)
     assert_equal(1, expedition.calls.game_mode, "game mode lookups in an Expedition")
+    assert_equal(1, expedition.calls.handler, "handler lookups in an Expedition")
     assert_equal(1, #expedition.zones(), "the strike in an Expedition")
 end)
 
@@ -863,6 +875,53 @@ test("the storm option off drops the strikes, and an unreadable strike is not dr
     harness.settings.show_hazard_voltaic_storm = true
     harness.scan(1.2, false)
     assert_equal(1, visible_count(harness.zones()), "the strike once the option is on again")
+end)
+
+test("strikes are read from the game mode's environmental modifier handler and nowhere else", function()
+    local harness = new_harness({ game_mode_name = "expedition", settings = { debug_mode = true } })
+    local entries = harness.add_event(5)
+    local game_mode = harness.game_mode
+
+    entries[1] = harness.strike(0, 0, 0, 1, 2.5)
+
+    -- The game mode of 1.13.4 kept its running events on a logic object, which 1.14.0 removed.
+    harness.game_mode = { _game_mode_logic = { _active_events = harness.events } }
+    harness.scan(1, false)
+    assert_nil(harness.zones(), "a strike without the handler")
+
+    -- A getter that fails or hands out no handler is asked again on the next scan, and the scan
+    -- itself does not fail.
+    harness.game_mode = {
+        get_environmental_modifiers_handler = function()
+            error("no handler")
+        end,
+    }
+    harness.scan(1.1, false)
+    assert_nil(harness.zones(), "a strike while the getter fails")
+
+    harness.game_mode = {
+        get_environmental_modifiers_handler = function()
+            return nil
+        end,
+    }
+    harness.scan(1.2, false)
+    assert_nil(harness.zones(), "a strike while the game mode has no handler")
+    assert_equal(0, harness.lines_with("[Radar] hazard zone scan failed"), "failed scans")
+
+    harness.game_mode = game_mode
+    harness.scan(1.3, false)
+    assert_equal(1, harness.zones() and #harness.zones(), "the strike once the game mode hands out its handler")
+    assert_equal(4, harness.calls.game_mode, "game mode lookups until the handler was found")
+    assert_equal(1, harness.calls.handler, "handler lookups")
+
+    -- The handler's list is read on every scan, so a modifier the game starts later is followed.
+    local later = harness.add_event(6)
+
+    later[1] = harness.strike(5, 5, 0, 1.4, 2.5)
+    harness.scan(1.4, false)
+    assert_equal(2, #harness.zones(), "the strikes of both modifiers")
+    assert_equal(6, harness.zones()[2].fill_radius, "the later modifier's radius")
+    assert_equal(1, harness.calls.handler, "handler lookups once the handler was found")
 end)
 
 -- ------------------------------------------------------------------------------------------
@@ -1760,6 +1819,7 @@ test("the mission reset and disabling the mod clear everything, and the disable 
     -- The new mission asks the game mode and the barrel settings again.
     harness.scan(2)
     assert_equal(2, harness.calls.game_mode, "game mode lookups after the reset")
+    assert_equal(2, harness.calls.handler, "handler lookups after the reset")
     assert_equal(2, harness.calls.require, "barrel setting reads after the reset")
 
     harness.mod.on_disabled("disabled")

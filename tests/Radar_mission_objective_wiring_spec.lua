@@ -1817,6 +1817,283 @@ check(stimm_tracked_kind_by_unit.unnamed_crate == "medical_crate_deployable",
 check(stimm_tracked_kind_by_unit.tagged_enemy == nil, "a unit with another tag target type is tracked as a crate")
 
 -- --------------------------------------------------------------------------------------------
+-- Icon materials Darktide 1.14 removed, which draw as a white square.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local REMOVED_MATERIALS = {
+        "content/ui/materials/icons/abilities/throwables/default",
+        "content/ui/materials/icons/abilities/combat/default",
+        "content/ui/materials/icons/abilities/ultimate/default",
+    }
+    local MATERIAL_FILES = {
+        "Radar_enemy_definitions.lua",
+        "Radar_data.lua",
+        "Radar_pickups.lua",
+        "Radar_expeditions.lua",
+        "Radar_mission_objectives.lua",
+        "compatibility/Radar_safe_route.lua",
+        "ui/Radar_hud_element.lua",
+        "ui/Radar_hud_renderer.lua",
+        "ui/Radar_hazard_patch_renderer.lua",
+        "ui/Radar_pox_gas_indicator.lua",
+    }
+
+    for f = 1, #MATERIAL_FILES do
+        local source = assert(io.open("Radar/scripts/mods/Radar/" .. MATERIAL_FILES[f])):read("*a")
+
+        for m = 1, #REMOVED_MATERIALS do
+            check(source:find(REMOVED_MATERIALS[m], 1, true) == nil,
+                MATERIAL_FILES[f] .. ": still draws " .. REMOVED_MATERIALS[m])
+        end
+    end
+
+    for _, kind in ipairs({ "enemy_renegade_grenadier", "enemy_cultist_grenadier", "enemy_chaos_poxwalker_spewer" }) do
+        local definition = env.ENEMY_RADAR_DEFINITION_BY_KIND[kind] or {}
+
+        check(definition.icon ~= nil and data_source:find("    " .. tostring(definition.setting_id) .. " = {" .. LF
+            .. '        icon = "' .. definition.icon .. '"', 1, true) ~= nil,
+            kind .. ": its dropdown does not preview the icon its marker draws")
+    end
+
+    for _, kind in ipairs({ "enemy_renegade_grenadier", "enemy_cultist_grenadier" }) do
+        check((env.ENEMY_RADAR_DEFINITION_BY_KIND[kind] or {}).icon
+            == "content/ui/materials/icons/throwables/hud/small/party_grenade",
+            kind .. ": does not draw the grenade icon of the game's team panel")
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
+-- The Expedition logic object Darktide 1.14.0 removed. Its handlers are reached through the
+-- getters of the game mode and of the Expedition mechanism.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local EXPEDITION_FILES = {
+        "Radar_expeditions.lua",
+        "Radar_hazard_zones.lua",
+        "Radar_navmesh.lua",
+    }
+
+    for f = 1, #EXPEDITION_FILES do
+        local source = assert(io.open("Radar/scripts/mods/Radar/" .. EXPEDITION_FILES[f])):read("*a")
+
+        check(source:find("_game_mode_logic", 1, true) == nil,
+            EXPEDITION_FILES[f] .. " reads the Expedition logic object Darktide 1.14.0 removed")
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
+-- The Poxwalker Spewer, a Specialist with a setting and a colour of its own, ranked and faded like the Poxburster.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local SPEWER_KIND = "enemy_chaos_poxwalker_spewer"
+    local SPEWER_SETTING_ID = "show_enemy_chaos_poxwalker_spewer"
+    local POXBURSTER_KIND = "enemy_chaos_poxwalker_bomber"
+    local SPEWER_NAME_KEY = "loc_breed_display_name_poxwalker_spewer"
+    local spewer = env.ENEMY_RADAR_DEFINITION_BY_KIND[SPEWER_KIND] or {}
+    local poxburster = env.ENEMY_RADAR_DEFINITION_BY_KIND[POXBURSTER_KIND] or {}
+    local spewer_kind = env._classify_enemy_from_breed("chaos_poxwalker_spewer")
+
+    check(spewer_kind == SPEWER_KIND, "the Poxwalker Spewer's breed is classified as " .. tostring(spewer_kind))
+    check(spewer.category == "special" and spewer.setting_id == SPEWER_SETTING_ID
+        and env.KIND_TO_SETTING[SPEWER_KIND] == SPEWER_SETTING_ID,
+        "the Poxwalker Spewer is not a Specialist with a setting of its own")
+    check(spewer.icon == "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle"
+        and spewer.background_icon ~= nil and spewer.background_icon == poxburster.background_icon
+        and spewer.icon_size == poxburster.icon_size and spewer.background_size == poxburster.background_size
+        and spewer.bracket_size == poxburster.bracket_size,
+        "the Poxwalker Spewer is not the Nurgle emblem on a Specialist's background at the Poxburster's size")
+    check(mod:get_target_selection_priority(SPEWER_KIND) == mod:get_target_selection_priority(POXBURSTER_KIND)
+        and mod:get_target_render_layer(SPEWER_KIND) == mod:get_target_render_layer(POXBURSTER_KIND)
+        and mod:get_elevation_fade_setting(SPEWER_KIND) == "elevation_fade_enemy_special",
+        "the Poxwalker Spewer is not ranked, layered and faded like the Poxburster")
+
+    -- Every Specialist setting reaches it, and only its own dropdown hides it.
+    local specialist_settings = {
+        show_enemy_special_threat = true,
+        show_enemy_special_facing = true,
+        show_enemy_special_vertical_arrows = true,
+        enemy_special_icon_scale = 150,
+        [SPEWER_SETTING_ID] = "off",
+    }
+    local saved = {}
+
+    for setting_id, value in pairs(specialist_settings) do
+        saved[setting_id] = settings_store[setting_id]
+        settings_store[setting_id] = value
+    end
+
+    check(mod:show_enemy_threat(SPEWER_KIND) and mod:show_enemy_facing(SPEWER_KIND)
+        and mod:show_enemy_vertical_arrows(SPEWER_KIND)
+        and mod:get_enemy_category_scale_factor(SPEWER_KIND) == 1.5,
+        "the Poxwalker Spewer does not follow the Specialist settings")
+    check(mod:get_enemy_marker_mode(SPEWER_KIND) == "off" and mod:get_enemy_marker_mode(POXBURSTER_KIND) ~= "off",
+        "the Poxwalker Spewer does not follow its own dropdown alone")
+
+    for setting_id in pairs(specialist_settings) do
+        settings_store[setting_id] = saved[setting_id]
+    end
+
+    -- The label and tooltip name it as the game does; the colour title has a text of its own in every language.
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local label = (localization[SPEWER_SETTING_ID] or {})[language]
+        local tooltip = (localization[SPEWER_SETTING_ID .. "_tooltip"] or {})[language]
+        local color_title = (localization.enemy_poxwalker_spewer_color or {})[language]
+
+        check(label == SPEWER_NAME_KEY and type(tooltip) == "string"
+            and tooltip:find(SPEWER_NAME_KEY, 1, true) ~= nil,
+            SPEWER_SETTING_ID .. " (" .. language .. "): does not name the Spewer as the game does")
+        check(type(color_title) == "string" and color_title ~= "" and color_title ~= "enemy_poxwalker_spewer",
+            "enemy_poxwalker_spewer_color (" .. language .. "): has no text")
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
+-- Rodin Karnak, Prophet of Decay, a boss with a setting of his own and every shared boss setting.
+-- --------------------------------------------------------------------------------------------
+
+do
+    local KARNAK_KIND = "enemy_rodin_karnak"
+    local KARNAK_SETTING_ID = "show_rodin_karnak"
+    local KARNAK_NAME_KEY = "loc_breed_display_name_renegade_wizard_spillway"
+    local KARNAK_ICON = "content/ui/materials/icons/circumstances/six_one_01"
+    local TWINS_KIND = "enemy_karnak_twin"
+    local karnak_kind = env._classify_enemy_from_breed("renegade_wizard")
+
+    check(karnak_kind == KARNAK_KIND and env.MONSTROSITY_BREEDS.renegade_wizard == nil,
+        "Rodin Karnak's breed is classified as " .. tostring(karnak_kind))
+    check(env._classify_enemy_from_breed("chaos_beast_of_nurgle") == "enemy_monstrosity"
+        and env._classify_enemy_from_breed("chaos_daemonhost") == "enemy_daemonhost"
+        and env._classify_enemy_from_breed("renegade_captain") == "enemy_captain"
+        and env._classify_enemy_from_breed("renegade_twin_captain") == TWINS_KIND,
+        "giving Rodin Karnak a kind of his own moved another boss")
+    check(env.KIND_TO_SETTING[KARNAK_KIND] == KARNAK_SETTING_ID,
+        KARNAK_KIND .. ": is shown by " .. tostring(env.KIND_TO_SETTING[KARNAK_KIND]))
+    check(mod:get_target_selection_priority(KARNAK_KIND) == mod:get_target_selection_priority(TWINS_KIND)
+        and mod:get_target_render_layer(KARNAK_KIND) == mod:get_target_render_layer(TWINS_KIND)
+        and mod:get_elevation_fade_setting(KARNAK_KIND) == "elevation_fade_enemy_boss"
+        and mod:get_marker_scale_group(KARNAK_KIND) == "enemies_group",
+        "Rodin Karnak is not ranked, layered, grouped and faded like the other bosses")
+    check(color_settings.marker_prefix_by_kind[KARNAK_KIND] == "enemy_boss_marker"
+        and color_settings.marker_background_prefix_by_kind[KARNAK_KIND] == "enemy_boss_background",
+        "Rodin Karnak does not take the boss colours")
+    check((color_settings.marker_fill_prefix_by_kind or {})[KARNAK_KIND] == "enemy_rodin_karnak_skull"
+        and color_settings.marker_frame_prefix_by_kind[KARNAK_KIND] == nil
+        and color_settings.marker_plate_prefix_by_kind[KARNAK_KIND] == nil,
+        "Rodin Karnak's skull has no colour of its own, or his emblem left the boss colour")
+
+    -- The runtime reads his skull from its own setting, white until it is saved, and no other kind's.
+    local skull = mod.get_marker_fill_color and mod:get_marker_fill_color(KARNAK_KIND) or {}
+    local skull_default = { skull[1], skull[2], skull[3], skull[4] }
+
+    settings_store.enemy_rodin_karnak_skull_color = { 255, 7, 8, 9 }
+    mod:invalidate_radar_color_cache()
+
+    local skull_saved = mod.get_marker_fill_color and mod:get_marker_fill_color(KARNAK_KIND) or {}
+
+    check(skull_default[1] == 255 and skull_default[2] == 255 and skull_default[3] == 255 and skull_default[4] == 255
+        and skull_saved[2] == 7 and skull_saved[4] == 9
+        and mod.get_marker_fill_color ~= nil and mod:get_marker_fill_color(TWINS_KIND) == nil and (mod:get_marker_color(KARNAK_KIND) or {})[2] ~= 7,
+        "Rodin Karnak's skull does not follow its own setting, white until saved")
+
+    settings_store.enemy_rodin_karnak_skull_color = nil
+    mod:invalidate_radar_color_cache()
+
+    -- Every shared boss setting reaches him.
+    local boss_settings = {
+        show_enemy_boss_threat = true,
+        show_enemy_boss_facing = true,
+        show_enemy_boss_vertical_arrows = true,
+        enemy_boss_icon_scale = 150,
+    }
+    local saved = {}
+
+    for setting_id, value in pairs(boss_settings) do
+        saved[setting_id] = settings_store[setting_id]
+        settings_store[setting_id] = value
+    end
+
+    check(mod:show_enemy_threat(KARNAK_KIND) and mod:show_enemy_facing(KARNAK_KIND)
+        and mod:show_enemy_vertical_arrows(KARNAK_KIND)
+        and mod:get_enemy_category_scale_factor(KARNAK_KIND) == 1.5,
+        "Rodin Karnak does not follow the boss settings")
+
+    for setting_id in pairs(boss_settings) do
+        settings_store[setting_id] = saved[setting_id]
+    end
+
+    -- The HUD's boss checks name him, it draws him by his kind alone, and his dropdown previews his emblem.
+    for _, name in ipairs({ "_is_boss_enemy_kind", "_is_boss_distance_text_kind" }) do
+        local body = hud_source:match("local function " .. name .. "%(kind%)(.-)" .. LF .. "end" .. LF) or ""
+
+        check(body:find('kind == "' .. KARNAK_KIND .. '"', 1, true) ~= nil, name .. " leaves out Rodin Karnak")
+    end
+
+    local preview = LF .. '        icon = "' .. KARNAK_ICON .. '"'
+
+    check(hud_source:find("    renegade_wizard = {", 1, true) == nil,
+        "the HUD still keys a presentation by breed")
+    check(hud_source:find("    " .. KARNAK_KIND .. " = {" .. preview, 1, true) ~= nil
+        and data_source:find("    " .. KARNAK_SETTING_ID .. " = {" .. preview, 1, true) ~= nil,
+        "Rodin Karnak's dropdown does not preview the emblem his marker draws")
+
+    -- His skull is filled with the disc every enemy background draws, so the disc is loaded
+    -- wherever enemies are drawn.
+    local disc = definitions_source:match('local ENEMY_RADAR_BACKGROUND_ICON = "([^"]+)"')
+    local presentation = hud_source:match(LF .. "    " .. KARNAK_KIND .. " = {(.-)" .. LF .. "    },") or ""
+
+    check(disc ~= nil and presentation:find('fill_icon = "' .. disc .. '"', 1, true) ~= nil,
+        "Rodin Karnak's skull is not filled with the disc of the enemy backgrounds")
+
+    -- His surname as each language writes it in his tooltip, which names him as the game does.
+    local surnames = {
+        en = "Karnak", fr = "Karnak", de = "Karnak", it = "Karnak", es = "Karnak", pl = "Karnaka",
+        ["pt-br"] = "Karnak", ru = "Карнака", ja = "カルナック", ko = "카르낙", ["zh-cn"] = "卡纳克",
+        ["zh-tw"] = "卡納克",
+    }
+
+    local text_names = { KARNAK_SETTING_ID .. "_tooltip", "enemy_rodin_karnak_skull_color",
+        "enemy_rodin_karnak_skull_color_slider_tooltip" }
+
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local label = (localization[KARNAK_SETTING_ID] or {})[language]
+        local tooltip = (localization[KARNAK_SETTING_ID .. "_tooltip"] or {})[language]
+        local skull_title = (localization.enemy_rodin_karnak_skull_color or {})[language]
+        local skull_tooltip = (localization.enemy_rodin_karnak_skull_color_slider_tooltip or {})[language]
+        local surname = surnames[language]
+
+        check(label == KARNAK_NAME_KEY,
+            KARNAK_SETTING_ID .. " (" .. language .. "): does not name him as the game does")
+        check(type(tooltip) == "string" and tooltip ~= "" and tooltip ~= KARNAK_SETTING_ID .. "_tooltip",
+            KARNAK_SETTING_ID .. "_tooltip (" .. language .. "): has no text")
+
+        -- Indexed, not by pairs, so a text missing in one language is checked too.
+        local texts = { tooltip, skull_title, skull_tooltip }
+
+        for i = 1, 3 do
+            local text = texts[i]
+
+            check(surname ~= nil and type(text) == "string" and text:find(surname, 1, true) ~= nil,
+                text_names[i] .. " (" .. language .. "): does not contain " .. tostring(surname))
+        end
+
+        -- The skull colour's tooltip names the Scab colour it starts as and the boss colour the emblem
+        -- keeps by their titles, past their first letter.
+        for _, color_id in ipairs({ "enemy_scab_color", "enemy_boss_marker_color" }) do
+            local title = (localization[color_id] or {})[language] or ""
+            local first_byte = title:byte(1) or 0
+            local rest = title:sub((first_byte >= 240 and 4 or first_byte >= 224 and 3
+                or first_byte >= 192 and 2 or 1) + 1)
+
+            check(type(skull_tooltip) == "string" and rest ~= "" and skull_tooltip:find(rest, 1, true) ~= nil,
+                "enemy_rodin_karnak_skull_color_slider_tooltip (" .. language .. "): does not name " .. color_id)
+        end
+    end
+end
+
+-- --------------------------------------------------------------------------------------------
 -- Pox Gas: a hazard indicator beside the radar and zones on its floor, and no marker kind.
 -- --------------------------------------------------------------------------------------------
 
@@ -1889,11 +2166,11 @@ do
     check(indicator_source:find('local ANGLE_SETTING_ID = "pox_gas_indicator_angle"' .. LF
         .. "local DEFAULT_ANGLE = 135" .. LF, 1, true) ~= nil
         and data_source:find('setting_id = "pox_gas_indicator_angle",' .. LF
-            .. '                                            type = "numeric",' .. LF
-            .. "                                            default_value = 135," .. LF
-            .. "                                            range = { 0, 359 }," .. LF
-            .. "                                            decimals_number = 0," .. LF
-            .. "                                            step_size_value = 1,", 1, true) ~= nil,
+            .. '                                    type = "numeric",' .. LF
+            .. "                                    default_value = 135," .. LF
+            .. "                                    range = { 0, 359 }," .. LF
+            .. "                                    decimals_number = 0," .. LF
+            .. "                                    step_size_value = 1,", 1, true) ~= nil,
         "the indicator's place is not a slider of 0 to 359 whole degrees that shares the indicator's default of 135")
 
     -- A colour per state under the indicator's toggle, in the order of the states; the indicator
@@ -2008,7 +2285,7 @@ local POX_GAS_TERM_BY_LANGUAGE = {
 }
 
 for _, key in ipairs({
-    "hazards_group",
+    "tab_hazards",
     "show_pox_gas_indicator",
     "show_pox_gas_indicator_tooltip",
     "pox_gas_indicator_angle",
@@ -2284,8 +2561,8 @@ do
         check(type(color) == "table" and color[1] >= 40 and color[1] <= 160,
             "the " .. family .. " patch colour is not translucent")
         check(data_source:find('setting_id = "' .. setting_id .. '",' .. LF
-            .. '                                    type = "checkbox",' .. LF
-            .. "                                    default_value = true,", 1, true) ~= nil,
+            .. '                            type = "checkbox",' .. LF
+            .. "                            default_value = true,", 1, true) ~= nil,
             setting_id .. " is not a checkbox that is on by default")
 
         for _, key in ipairs({ setting_id, setting_id .. "_tooltip", prefix .. "_color" }) do
@@ -2334,8 +2611,8 @@ do
     end
 
     -- A patch carries its family as an index, and the layer colours it by that index: the three
-    -- families, the Dreg Tox Flamer's fire, the Pox Gas zones and the electrified floors, with the
-    -- defaults as fallbacks.
+    -- families, the Dreg Tox Flamer's fire, the Pox Gas zones, the electrified floors and the areas of
+    -- the Defend the Faithful shrines, with the defaults as fallbacks.
     local LAYER_PREFIXES = {
         "radar_hazard_fire",
         "radar_hazard_gas",
@@ -2343,6 +2620,7 @@ do
         "radar_hazard_tox_fire",
         "radar_navmesh_pox_gas",
         "radar_hazard_electric_floor",
+        "radar_saints_grudge_shrine_area",
     }
     local asked_prefixes = ""
     local fallbacks = ""
@@ -2356,12 +2634,13 @@ do
 
     check(hazard_renderer_source:match("local FAMILY_COLOR_PREFIXES = {(.-)" .. LF .. "}") == asked_prefixes
         and hazard_renderer_source:match("local FAMILY_FALLBACK_COLORS = {(.-)" .. LF .. "}") == fallbacks,
-        "the hazard patch layer's colours and fallbacks are not the six colour settings and their defaults")
+        "the hazard patch layer's colours and fallbacks are not the seven colour settings and their defaults")
     check(hazard_source:find("    local FAMILY_FIRE = 1" .. LF .. "    local FAMILY_GAS = 2" .. LF
         .. "    local FAMILY_SLIME = 3" .. LF .. "    local FAMILY_TOX_FIRE = 4" .. LF, 1, true) ~= nil
         and pox_gas_source:find("    local HAZARD_FAMILY_POX_GAS = 5" .. LF, 1, true) ~= nil
         and assert(io.open("Radar/scripts/mods/Radar/Radar_electric_floors.lua")):read("*a"):find(
-            "    local HAZARD_FAMILY_ELECTRIC_FLOOR = 6" .. LF, 1, true) ~= nil,
+            "    local HAZARD_FAMILY_ELECTRIC_FLOOR = 6" .. LF, 1, true) ~= nil
+        and events_source:find("    local SAINTS_GRUDGE_SHRINE_AREA_FAMILY = 7" .. LF, 1, true) ~= nil,
         "a family index does not point at its colour in the hazard patch layer")
     check(hazard_renderer_source:find("    local get_pox_gas_patches = mod.get_pox_gas_patches" .. LF, 1, true) ~= nil
         and pox_gas_source:find("    function mod:get_pox_gas_patches()" .. LF, 1, true) ~= nil
@@ -2517,7 +2796,8 @@ do
         'rawget(damage, "_fuse_started")',
         'rawget(damage, "_life_time")',
         'rawget(damage, "_marked_for_deletion")',
-        'rawget(logic, "_active_events")',
+        "game_mode.get_environmental_modifiers_handler",
+        'rawget(handler, "_active_environmental_modifiers")',
         'rawget(data, "dynamic_unit_spawning")',
         'rawget(entry, "deal_damage")',
         'rawget(entry, "start_time")',
@@ -2636,8 +2916,8 @@ do
 
         check(anchored, "the " .. prefix .. " colour is not under its own toggle")
         check(data_source:find('setting_id = "' .. setting_id .. '",' .. LF
-            .. '                                    type = "checkbox",' .. LF
-            .. "                                    default_value = true,", 1, true) ~= nil,
+            .. '                            type = "checkbox",' .. LF
+            .. "                            default_value = true,", 1, true) ~= nil,
             setting_id .. " is not a checkbox that is on by default")
         check(zones_source:find('mod:get("' .. setting_id .. '") ~= false', 1, true) ~= nil,
             "the hazard zones do not read " .. setting_id)
@@ -2697,7 +2977,7 @@ do
         end
     end
 
-    check(localization.hazard_barrel_blast_outline == nil, "the barrel blast outline still has texts in the Hazards group")
+    check(localization.hazard_barrel_blast_outline == nil, "the barrel blast outline still has texts in the Hazards tab")
 
     -- The blast zone hangs off each barrel marker, and tracking hands every target collection to the
     -- zone module, so an outline follows its marker onto and off the radar.
@@ -2779,7 +3059,7 @@ do
         true) ~= nil and floors_source:find("    function mod:get_electric_floor_patches()" .. LF, 1, true) ~= nil,
         "the hazard patch layer does not draw the electric floors")
 
-    -- One checkbox in the Hazards group, on by default, with its colour, and texts in every language.
+    -- One checkbox in the Hazards tab, on by default, with its colour, and texts in every language.
     local color = color_settings.default_color("radar_hazard_electric_floor") or { 0, 0, 0, 0 }
     local anchored = false
 
@@ -2791,8 +3071,8 @@ do
     check(color[1] > 0 and color[1] < 255 and color[4] > color[2] and color[4] > color[3],
         "the electric floors do not default to a translucent blue")
     check(data_source:find('setting_id = "show_hazard_electric_floors",' .. LF
-        .. '                                    type = "checkbox",' .. LF
-        .. "                                    default_value = true,", 1, true) ~= nil
+        .. '                            type = "checkbox",' .. LF
+        .. "                            default_value = true,", 1, true) ~= nil
         and floors_source:find('    local SETTING_ID = "show_hazard_electric_floors"' .. LF, 1, true) ~= nil,
         "the electric floors are not a checkbox that is on by default, read by the module")
 

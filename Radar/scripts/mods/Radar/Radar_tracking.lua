@@ -419,12 +419,14 @@ return function(env)
     -- Marker kind enablement and range
     -- ----------------------------------------------------------------------------
 
-    --- Returns whether a kind follows the boss marker range setting (monstrosities, captains, Karnak twins).
+    --- Returns whether a kind follows the boss marker range setting.
+    -- Monstrosities, captains, Karnak twins and Rodin Karnak do.
     -- treturn: bool
     function _is_boss_marker_kind(kind)
         return kind == "enemy_monstrosity"
             or kind == "enemy_captain"
             or kind == "enemy_karnak_twin"
+            or kind == "enemy_rodin_karnak"
     end
 
     --- Returns whether a kind is shown at any distance and on any floor.
@@ -2851,6 +2853,7 @@ return function(env)
             _scan_player_tag_points()
             _scan_respawn_rewind_markers()
             _scan_safe_route_markers()
+            _scan_saints_grudge_shrines()
             _scan_pox_gas()
             _scan_hazard_patches()
         end
@@ -2915,6 +2918,7 @@ return function(env)
         mod._last_block_signature = nil
         mod._last_state_gameplay = nil
         _reset_dark_rites_marker_scan_cache()
+        _reset_saints_grudge_shrine_state()
         _reset_destroyed_idol_state()
         _reset_martyr_skull_riddle_state()
         _reset_mission_objective_marker_state()

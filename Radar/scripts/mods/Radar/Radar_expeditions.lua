@@ -176,27 +176,16 @@ return function(env)
         end
 
         local game_mode = _safe_game_mode()
+        local get_loot_handler = game_mode and game_mode.get_loot_handler
 
-        if not game_mode then
+        if type(get_loot_handler) ~= "function" then
             return nil
         end
 
-        local logic = rawget(game_mode, "_game_mode_logic")
+        local ok_handler, handler = pcall(get_loot_handler, game_mode)
 
-        if logic and logic.loot_handler then
-            local ok_handler, handler = pcall(logic.loot_handler, logic)
-
-            if ok_handler and handler then
-                return handler
-            end
-        end
-
-        if logic then
-            local handler = rawget(logic, "_loot_handler")
-
-            if handler then
-                return handler
-            end
+        if ok_handler and type(handler) == "table" then
+            return handler
         end
 
         return nil
@@ -251,15 +240,6 @@ return function(env)
         local game_mode = _safe_game_mode()
         if not game_mode then
             return false
-        end
-
-        local get_unit_store_data = game_mode.get_unit_store_data
-        if type(get_unit_store_data) == "function" then
-            local ok_store_data, store_data = pcall(get_unit_store_data, game_mode, unit)
-
-            if ok_store_data and store_data ~= nil then
-                return true
-            end
         end
 
         local is_store_product = game_mode.is_store_product
@@ -525,10 +505,19 @@ return function(env)
         return nil
     end
 
-    --- Returns the section of the current sanctuary, read from the game mode logic.
+    --- Returns the section of the current sanctuary, the section the game mode names as its active sanctuary.
+    -- The first sanctuary belongs to the first section, so the game names the first section from the
+    -- start of the mission until the players reach a later section's sanctuary, and a client that
+    -- joined outside a sanctuary keeps the first until it reaches its next one.
     local function _safe_current_safe_zone_section_index(game_mode)
-        local logic = game_mode and game_mode._game_mode_logic or nil
-        local index = logic and logic._current_safe_zone_section_index or nil
+        local get_active_safe_zone_section = game_mode and game_mode.get_active_safe_zone_section
+
+        if type(get_active_safe_zone_section) ~= "function" then
+            return nil
+        end
+
+        local ok, section = pcall(get_active_safe_zone_section, game_mode)
+        local index = ok and type(section) == "table" and section.index or nil
 
         return _normalized_expedition_index(index)
     end

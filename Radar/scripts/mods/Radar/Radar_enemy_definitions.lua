@@ -107,6 +107,7 @@ return function(env)
         "pickup_saints",
         "pickup_leftover",
         "pickup_stolen_rations",
+        "saints_grudge_shrine",
         "pickup_ammo_cache_deployable",
         "medical_crate_deployable",
         "broker_stimm_field_crate_deployable",
@@ -129,7 +130,6 @@ return function(env)
         chaos_plague_ogryn = true,
         chaos_spawn = true,
         chaos_ogryn_houndmaster = true,
-        renegade_wizard = true,
     }
 
     CAPTAIN_BREEDS = {
@@ -160,6 +160,7 @@ return function(env)
         enemy_monstrosity = "show_monstrosities",
         enemy_captain = "show_captains",
         enemy_karnak_twin = "show_karnak_twins",
+        enemy_rodin_karnak = "show_rodin_karnak",
         player_teammate = "show_players",
         player_companion_dog = "show_cyber_mastiff",
         player_companion_servo_skull = "show_servo_skulls",
@@ -189,6 +190,7 @@ return function(env)
         pocketable_expedition_loot_crate = "show_pocketable_expedition_loot_crate",
         pickup_saints = "show_saints",
         pickup_leftover = "show_leftover",
+        saints_grudge_shrine = "show_saints_grudge_shrine",
         pocketable_airstrike = "show_pocketable_airstrike",
         pocketable_artillery_strike = "show_pocketable_artillery_strike",
         pocketable_big_grenade = "show_pocketable_big_grenade",
@@ -406,6 +408,7 @@ return function(env)
         pickup_saints = "event_group",
         pickup_leftover = "event_group",
         pickup_stolen_rations = "event_group",
+        saints_grudge_shrine = "event_group",
         respawn_active = "respawn_group",
         respawn_runback = "respawn_group",
         respawn_practice_beacon = "respawn_group",
@@ -442,6 +445,7 @@ return function(env)
         enemy_monstrosity = "enemy_boss_icon_scale",
         enemy_captain = "enemy_boss_icon_scale",
         enemy_karnak_twin = "enemy_boss_icon_scale",
+        enemy_rodin_karnak = "enemy_boss_icon_scale",
     }
 
     --- Default enemy icon and background colours, copied from the colour registry for the definitions below.
@@ -454,6 +458,8 @@ return function(env)
     local ENEMY_RADAR_DEFAULT_ARMORED_HOUND_COLOR = RadarColorSettings.default_color("enemy_armored_hound_marker")
     local ENEMY_RADAR_DEFAULT_RENEGADE_FLAMER_COLOR =
         RadarColorSettings.default_color("enemy_renegade_flamer_marker")
+    local ENEMY_RADAR_DEFAULT_POXWALKER_SPEWER_COLOR =
+        RadarColorSettings.default_color("enemy_poxwalker_spewer_marker")
 
     local ENEMY_RADAR_BACKGROUND_ICON = "content/ui/materials/hud/interactions/icons/default"
 
@@ -480,6 +486,7 @@ return function(env)
         enemy_monstrosity = "show_enemy_boss_vertical_arrows",
         enemy_captain = "show_enemy_boss_vertical_arrows",
         enemy_karnak_twin = "show_enemy_boss_vertical_arrows",
+        enemy_rodin_karnak = "show_enemy_boss_vertical_arrows",
     }
 
     local ENEMY_RADAR_VERTICAL_ARROW_SETTING_BY_CATEGORY = {
@@ -497,6 +504,7 @@ return function(env)
         enemy_monstrosity = "show_enemy_boss_facing",
         enemy_captain = "show_enemy_boss_facing",
         enemy_karnak_twin = "show_enemy_boss_facing",
+        enemy_rodin_karnak = "show_enemy_boss_facing",
     }
 
     local ENEMY_RADAR_FACING_SETTING_BY_CATEGORY = {
@@ -515,6 +523,7 @@ return function(env)
         enemy_monstrosity = "show_enemy_boss_threat",
         enemy_captain = "show_enemy_boss_threat",
         enemy_karnak_twin = "show_enemy_boss_threat",
+        enemy_rodin_karnak = "show_enemy_boss_threat",
     }
 
     local ENEMY_RADAR_THREAT_SETTING_BY_CATEGORY = {
@@ -539,6 +548,7 @@ return function(env)
         enemy_monstrosity = "elevation_fade_enemy_boss",
         enemy_captain = "elevation_fade_enemy_boss",
         enemy_karnak_twin = "elevation_fade_enemy_boss",
+        enemy_rodin_karnak = "elevation_fade_enemy_boss",
     }
 
     local ELEVATION_FADE_SETTING_BY_ENEMY_CATEGORY = {
@@ -689,28 +699,32 @@ return function(env)
 
     --- Radar definition of every supported enemy breed, keyed by breed name.
     -- Each definition holds the category, icon, colours, sizes and visibility setting of the
-    -- breed's marker. Boss breeds are not listed here; they are classified by name.
+    -- breed's marker. Boss breeds are not listed here; they are classified by name. The Poxwalker
+    -- Spewer is a Specialist, as the game tags it; its Havoc emblem fills about as much of its box
+    -- as the Poxburster's icon, so it takes the Poxburster's sizes. The Bombers draw the grenade of
+    -- the game's team panel, which fills its box from top to bottom, so it is drawn smaller than the
+    -- other Specialists' icons to sit inside the background disc as they do.
     ENEMY_RADAR_DEFINITIONS_BY_BREED = {
         renegade_grenadier = _enemy_radar_def(
             "special",
-            "content/ui/materials/icons/abilities/throwables/default",
+            "content/ui/materials/icons/throwables/hud/small/party_grenade",
             ENEMY_RADAR_DEFAULT_SCAB_COLOR,
             ENEMY_RADAR_DEFAULT_COLOR,
             "show_enemy_renegade_grenadier",
             {
-                icon_size = 12,
+                icon_size = 10,
                 background_size = 36,
                 bracket_size = 15,
             }
         ),
         cultist_grenadier = _enemy_radar_def(
             "special",
-            "content/ui/materials/icons/abilities/throwables/default",
+            "content/ui/materials/icons/throwables/hud/small/party_grenade",
             ENEMY_RADAR_DEFAULT_TOX_COLOR,
             ENEMY_RADAR_DEFAULT_COLOR,
             "show_enemy_cultist_grenadier",
             {
-                icon_size = 12,
+                icon_size = 10,
                 background_size = 36,
                 bracket_size = 15,
             }
@@ -817,6 +831,18 @@ return function(env)
             ENEMY_RADAR_DEFAULT_TOX_COLOR,
             ENEMY_RADAR_DEFAULT_COLOR,
             "show_enemy_chaos_poxwalker_bomber",
+            {
+                icon_size = 12,
+                background_size = 36,
+                bracket_size = 15,
+            }
+        ),
+        chaos_poxwalker_spewer = _enemy_radar_def(
+            "special",
+            "content/ui/materials/icons/circumstances/havoc/havoc_mutator_nurgle",
+            ENEMY_RADAR_DEFAULT_POXWALKER_SPEWER_COLOR,
+            ENEMY_RADAR_DEFAULT_COLOR,
+            "show_enemy_chaos_poxwalker_spewer",
             {
                 icon_size = 12,
                 background_size = 36,
@@ -1313,8 +1339,8 @@ return function(env)
 
     --- Returns the radar marker kind of an enemy breed.
     -- Daemonhosts, twins, captains and monstrosities are matched by name pattern so new
-    -- variants of these bosses are covered; every other breed needs a definition. Results,
-    -- including misses, are cached per breed name.
+    -- variants of these bosses are covered, and Rodin Karnak by his breed name; every other
+    -- breed needs a definition. Results, including misses, are cached per breed name.
     -- ?string: breed_name breed name
     -- treturn: ?string marker kind, or nil for breeds the radar does not draw
     function _classify_enemy_from_breed(breed_name)
@@ -1332,6 +1358,8 @@ return function(env)
             kind = "enemy_daemonhost"
         elseif TWIN_BREEDS[key] or string_find(key, "twin_captain", 1, true) then
             kind = "enemy_karnak_twin"
+        elseif key == "renegade_wizard" then
+            kind = "enemy_rodin_karnak"
         elseif CAPTAIN_BREEDS[key] or string_find(key, "captain", 1, true) then
             kind = "enemy_captain"
         elseif MONSTROSITY_BREEDS[key]
@@ -1729,7 +1757,8 @@ return function(env)
         if kind == "enemy_daemonhost"
             or kind == "enemy_monstrosity"
             or kind == "enemy_captain"
-            or kind == "enemy_karnak_twin" then
+            or kind == "enemy_karnak_twin"
+            or kind == "enemy_rodin_karnak" then
             return ENEMY_RADAR_SELECTION_PRIORITY.boss
         end
 
@@ -1781,7 +1810,8 @@ return function(env)
         if kind == "enemy_daemonhost"
             or kind == "enemy_monstrosity"
             or kind == "enemy_captain"
-            or kind == "enemy_karnak_twin" then
+            or kind == "enemy_karnak_twin"
+            or kind == "enemy_rodin_karnak" then
             return ENEMY_RADAR_RENDER_LAYER.boss
         end
 

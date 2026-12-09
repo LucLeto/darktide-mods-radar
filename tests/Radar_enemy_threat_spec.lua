@@ -6,12 +6,15 @@
 -- readable, and never a guess), that only drawn enemies of a category with threat awareness are
 -- read, once per pass and never when the marker limit cuts them, that a new Radar player is read
 -- against at once, that every category off costs nothing, that a pooled target never keeps a
--- state, and that the states go when the radar stops or the mission ends. Last, loads the HUD
--- element against a fake UI stack and checks the look `_target_visual` gives an enemy; its own
--- background as the backplate, or the shared backplate colour where it has none, the frame in the
--- shared colours and in the targeting colour only while the enemy targets the Radar player, a flash
--- only on a confirmed acquisition, the layers below every icon, one visual per unit with no garbage
--- per frame, and the texts in every language.
+-- state, that the states go when the radar stops or the mission ends, and that Rodin Karnak
+-- follows the boss marker range like every boss but the Daemonhost. Last, loads the HUD element
+-- against a fake UI stack and checks the look `_target_visual` gives an enemy; its own background
+-- as the backplate, or the shared backplate colour where it has none, the frame in the shared
+-- colours and in the targeting colour only while the enemy targets the Radar player, a flash only
+-- on a confirmed acquisition, the layers below every icon, one visual per unit with no garbage per
+-- frame, Rodin Karnak's emblem drawn for his own kind while every Monstrosity keeps the skull, the
+-- emblem in his kind's marker colour over his skull filled in its fill colour, the fill covering the
+-- skull and nothing past the emblem at every drawn size, and the texts in every language.
 
 local HELPERS_PATH = "Radar/scripts/mods/Radar/Radar_runtime_helpers.lua"
 local TRACKING_PATH = "Radar/scripts/mods/Radar/Radar_tracking.lua"
@@ -26,8 +29,18 @@ local TARGETING_FRAME_COLOR = { 230, 250, 10, 20 }
 local BACKPLATE_COLOR = { 200, 120, 5, 6 }
 local FLASH_COLOR = { 190, 255, 40, 30 }
 local GUNNER = "enemy_renegade_gunner"
+--- The game's filled disc behind enemy markers, which fills Rodin Karnak's skull, and what the
+-- game's textures measure; the disc spans 46.4 of its 128 texels, and in the 124 texels of Rodin
+-- Karnak's emblem the skull cut out of it reaches 34.8 texels from the middle and the solid ring
+-- around the skull 46.5.
+local ENEMY_BACKGROUND_DISC = "content/ui/materials/hud/interactions/icons/default"
+local DISC_SHARE_OF_BOX = 46.4 / 128
+local EMBLEM_TEXELS = 124
+local EMBLEM_SKULL_RADIUS = 34.8
+local EMBLEM_SOLID_RADIUS = 46.5
 local POXWALKER = "enemy_chaos_poxwalker"
 local MONSTROSITY = "enemy_monstrosity"
+local RODIN_KARNAK = "enemy_rodin_karnak"
 local PLAYER_ID = 7
 local TEAMMATE_ID = 8
 local INVALID_ID = 0
@@ -47,17 +60,19 @@ local THREAT_SETTING_BY_CATEGORY = {
     elite = "show_enemy_elite_threat",
     special = "show_enemy_special_threat",
 }
-local BOSS_KINDS = { "enemy_daemonhost", "enemy_monstrosity", "enemy_captain", "enemy_karnak_twin" }
+local BOSS_KINDS = { "enemy_daemonhost", "enemy_monstrosity", "enemy_captain", "enemy_karnak_twin", RODIN_KARNAK }
 --- The kinds the harnesses below know, with their category checkbox and render layer.
 local THREAT_SETTING_BY_KIND = {
     [GUNNER] = "show_enemy_elite_threat",
     [POXWALKER] = "show_enemy_horde_threat",
     [MONSTROSITY] = "show_enemy_boss_threat",
+    [RODIN_KARNAK] = "show_enemy_boss_threat",
 }
 local RENDER_LAYER_BY_KIND = {
     [GUNNER] = 4,
     [POXWALKER] = 0,
     [MONSTROSITY] = 5,
+    [RODIN_KARNAK] = 5,
 }
 --- Radar definitions of a composed elite (background and icon) and a horde enemy drawn as one icon.
 local DEFINITIONS = {
@@ -896,6 +911,27 @@ test("the states go when the radar stops and when the mission ends", function()
     assert_nil(next(harness.threat_state_by_unit), "states were kept past the mission")
 end)
 
+test("Rodin Karnak follows the boss marker range like every boss but the Daemonhost", function()
+    local harness = new_harness()
+    local env = harness.env
+    local range_mode = "infinite"
+
+    harness.mod.get_boss_marker_range_mode = function()
+        return range_mode
+    end
+
+    for _, kind in ipairs({ MONSTROSITY, "enemy_captain", "enemy_karnak_twin", RODIN_KARNAK }) do
+        assert_equal(true, env._is_boss_marker_kind(kind), kind .. " is no boss to the range, priority and layer")
+        assert_equal(true, env._has_infinite_radar_range_for_kind(kind), kind .. " on an Infinite boss range")
+    end
+
+    assert_equal(false, env._has_infinite_radar_range_for_kind("enemy_daemonhost"),
+        "the Daemonhost on an Infinite boss range")
+
+    range_mode = "normal"
+    assert_equal(false, env._has_infinite_radar_range_for_kind(RODIN_KARNAK), "Rodin Karnak on a Normal boss range")
+end)
+
 -- --------------------------------------------------------------------------------------------
 -- The enemy's look
 -- --------------------------------------------------------------------------------------------
@@ -908,8 +944,9 @@ local CONFIGURED_COLORS = {
 }
 
 --- Loads the HUD element against a fake UI stack and returns its `_target_visual`, `_build_draw_cache`
--- and the helpers that size a drawn marker, reading the given enemy definitions or the fake ones above.
-local function load_hud(settings, definitions)
+-- and the helpers that size a drawn marker, reading the given enemy definitions or the fake ones above,
+-- and the given marker, background and fill colours by kind, or each presentation's own.
+local function load_hud(settings, definitions, marker_colors, background_colors, fill_colors)
     local mod = {}
     local env
 
@@ -917,6 +954,18 @@ local function load_hud(settings, definitions)
 
     function mod:get(setting_id)
         return settings and settings[setting_id] or nil
+    end
+
+    function mod:get_marker_color(kind, fallback)
+        return marker_colors and marker_colors[kind] or fallback
+    end
+
+    function mod:get_marker_background_color(kind, fallback)
+        return background_colors and background_colors[kind] or fallback
+    end
+
+    function mod:get_marker_fill_color(kind, fallback)
+        return fill_colors and fill_colors[kind] or fallback
     end
 
     function mod:info()
@@ -1394,11 +1443,11 @@ test("a boss keeps its distance text inside the threat look", function()
     assert_equal(FRAME, visual.ring_icon, "the boss frame")
 end)
 
-test("the bosses whose Havoc emblem fills its box draw it smaller inside the frame, and only there", function()
+test("the bosses whose emblem fills its box draw it smaller inside the frame, and only there", function()
     local hud = load_hud({ show_boss_distance_text = true })
     local draw_cache = new_draw_cache(hud, 10)
 
-    for _, kind in ipairs({ "enemy_daemonhost", "enemy_captain", "enemy_karnak_twin" }) do
+    for _, kind in ipairs({ "enemy_daemonhost", "enemy_captain", "enemy_karnak_twin", RODIN_KARNAK }) do
         local before = hud.target_visual(enemy_target(kind, {}, nil), draw_cache)
         local visual = hud.target_visual(enemy_target(kind, {}, "not_targeting_source"), draw_cache)
 
@@ -1413,6 +1462,118 @@ test("the bosses whose Havoc emblem fills its box draw it smaller inside the fra
         assert_nil(hud.target_visual(enemy_target(kind, {}, "targeting_source"), draw_cache).icon_scale,
             kind .. " draws its icon smaller inside the frame")
     end
+end)
+
+test("Rodin Karnak draws his own kind's emblem in his kind's colours, every Monstrosity the skull", function()
+    local marker_colors = { [RODIN_KARNAK] = { 255, 11, 22, 33 } }
+    local background_colors = { [RODIN_KARNAK] = { 200, 44, 55, 66 } }
+    local fill_colors = { [RODIN_KARNAK] = { 240, 77, 88, 99 } }
+    local hud = load_hud({ show_boss_distance_text = true }, nil, marker_colors, background_colors, fill_colors)
+    local draw_cache = new_draw_cache(hud, 10)
+    local beast = enemy_target(MONSTROSITY, {}, nil)
+    local wizard_breed = enemy_target(MONSTROSITY, {}, nil)
+    local karnak = enemy_target(RODIN_KARNAK, {}, nil)
+    local framed = enemy_target(RODIN_KARNAK, {}, "targeting_source")
+
+    beast.meta.breed_name = "chaos_beast_of_nurgle"
+    wizard_breed.meta.breed_name = "renegade_wizard"
+
+    local beast_visual = hud.target_visual(beast, draw_cache)
+
+    assert_equal("content/ui/materials/icons/presets/preset_05", beast_visual.icon, "a Beast of Nurgle's icon")
+    assert_equal(beast_visual.icon, hud.target_visual(wizard_breed, draw_cache).icon,
+        "a Monstrosity is drawn by its breed")
+    assert_nil(hud.presentations.renegade_wizard, "a presentation is keyed by a breed")
+
+    local karnak_visual = hud.target_visual(karnak, draw_cache)
+    local framed_visual = hud.target_visual(framed, draw_cache)
+
+    assert_equal("content/ui/materials/icons/circumstances/six_one_01", karnak_visual.icon, "Rodin Karnak's icon")
+    assert_true(same_values(marker_colors[RODIN_KARNAK], karnak_visual.color),
+        "Rodin Karnak's emblem is not in his kind's marker colour")
+    assert_equal(ENEMY_BACKGROUND_DISC, karnak_visual.fill_icon, "Rodin Karnak's skull is not filled with the disc")
+    assert_true(same_values(fill_colors[RODIN_KARNAK], karnak_visual.fill_color),
+        "Rodin Karnak's skull is not in his kind's fill colour")
+    assert_true(same_values(background_colors[RODIN_KARNAK], karnak_visual.accent_color),
+        "Rodin Karnak's background colour")
+    assert_nil(beast_visual.fill_icon, "a Monstrosity's skull is filled")
+
+    for _, field in ipairs({ "size", "value_text", "value_text_color", "value_text_anchor" }) do
+        assert_true(same_values(beast_visual[field], karnak_visual[field]), "Rodin Karnak's " .. field)
+    end
+
+    assert_nil(karnak_visual.icon_scale, "Rodin Karnak's icon is drawn smaller without threat awareness")
+    assert_equal(karnak_visual.icon, framed_visual.icon, "Rodin Karnak lost his icon inside the frame")
+    assert_equal(0.75, framed_visual.icon_scale, "Rodin Karnak's icon scale inside the frame")
+    assert_equal(karnak_visual.size * 2, framed_visual.ring_base_size, "Rodin Karnak's frame size")
+
+    for _, field in ipairs({ "color", "fill_icon", "fill_color", "fill_base_size" }) do
+        assert_true(same_values(karnak_visual[field], framed_visual[field]),
+            "Rodin Karnak's " .. field .. " changed inside the frame")
+    end
+
+    -- Without a fill colour of its kind the skull keeps the presentation's white.
+    local plain_hud = load_hud(nil, nil, marker_colors)
+
+    assert_true(same_values({ 255, 255, 255, 255 }, plain_hud.target_visual(karnak, draw_cache).fill_color),
+        "Rodin Karnak's skull without a fill colour is not white")
+end)
+
+test("Rodin Karnak's skull fill covers his skull and reaches no further than his emblem at every drawn size", function()
+    local presentation = load_hud().presentations[RODIN_KARNAK]
+    local ratio = presentation.fill_base_size / presentation.size
+
+    for drawn = 4, 96 do
+        local margin = math.floor(drawn * (ratio - 1) * 0.5 + 0.5)
+        local disc_radius = (drawn + margin * 2) * DISC_SHARE_OF_BOX * 0.5 / drawn * EMBLEM_TEXELS
+
+        assert_true(disc_radius > EMBLEM_SKULL_RADIUS + 1,
+            string.format("at %d px the disc (%.1f texels) leaves the skull's edge unfilled", drawn, disc_radius))
+        assert_true(disc_radius < EMBLEM_SOLID_RADIUS - 1,
+            string.format("at %d px the disc (%.1f texels) shows past the emblem's solid ring", drawn, disc_radius))
+    end
+end)
+
+test("Rodin Karnak's marker is his own shared presentation and allocates nothing without distance text, framed or not", function()
+    local hud = load_hud(nil, nil, { [RODIN_KARNAK] = { 255, 1, 2, 3 } }, nil, { [RODIN_KARNAK] = { 255, 4, 5, 6 } })
+    local draw_cache = new_draw_cache(hud, 10)
+    local plain = enemy_target(RODIN_KARNAK, {}, nil)
+    local framed = enemy_target(RODIN_KARNAK, {}, "not_targeting_source")
+
+    assert_true(hud.target_visual(plain, draw_cache) == hud.presentations[RODIN_KARNAK],
+        "Rodin Karnak is not drawn from his own shared presentation")
+    assert_true(hud.target_visual(framed, draw_cache) == hud.target_visual(framed, draw_cache),
+        "Rodin Karnak's threat visual was built anew")
+
+    -- The game runs with the JIT off; compiled traces would count as garbage here.
+    local jit_api = rawget(_G, "jit")
+
+    if jit_api then
+        jit_api.off()
+        jit_api.flush()
+    end
+
+    collectgarbage("collect")
+    collectgarbage("stop")
+
+    local before = collectgarbage("count")
+
+    for frame = 1, 1000 do
+        draw_cache.draw_t = 10 + frame * 0.016
+        framed.threat_state = frame % 120 < 60 and "targeting_source" or "not_targeting_source"
+        hud.target_visual(plain, draw_cache)
+        hud.target_visual(framed, draw_cache)
+    end
+
+    local kilobytes = collectgarbage("count") - before
+
+    collectgarbage("restart")
+
+    if jit_api then
+        jit_api.on()
+    end
+
+    assert_true(kilobytes < 0.5, string.format("1000 frames of Rodin Karnak allocated %.2f KB", kilobytes))
 end)
 
 test("an enemy's threat visual is reused from frame to frame and allocates nothing", function()

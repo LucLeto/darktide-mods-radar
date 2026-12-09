@@ -3,6 +3,7 @@
 -- every material layer, colour and culling call, so the lifecycle is tested as it ships.
 local OUTLINES_PATH = "Radar/scripts/mods/Radar/Radar_highlight_outlines.lua"
 local HELPERS_PATH = "Radar/scripts/mods/Radar/Radar_runtime_helpers.lua"
+local EVENTS_PATH = "Radar/scripts/mods/Radar/Radar_events.lua"
 local OUTLINE_MATERIAL = "content/characters/materials/minion_outline"
 
 table.clear = table.clear or function(t)
@@ -1206,6 +1207,88 @@ test("a group set to outlines outlines its units, and a target without a unit ke
     env._sync_highlight_outlines()
 
     assert_equal(false, engine.layers[ammo].on, "switching the group off kept the outline")
+end)
+
+-- A Defend the Faithful shrine stands on a floor decal 2.8 m across, which an outline on every mesh
+-- would draw as a flat rectangle, and it is only worth a highlight until someone has prayed there.
+test("a Defend the Faithful shrine is outlined on its body and candles only while a player can pray there", function()
+    local harness = new_harness({
+        with_helpers = true,
+        settings = { nearby_highlight_event = "outline" },
+    })
+    local env = harness.env
+    local mod = harness.mod
+    local engine = harness.engine
+    local player = new_unit(engine, { position = { x = 0, y = 0, z = 0 } })
+    local shrine = new_unit(engine, { position = { x = 3, y = 0, z = 0 }, root_node = "candles_01" })
+    local meta = { interactable = true }
+
+    assert(loadfile(EVENTS_PATH))()(env)
+
+    env.NEARBY_HIGHLIGHT_SETTING_BY_GROUP = { event_group = "nearby_highlight_event" }
+    env.NEARBY_HIGHLIGHT_EXCLUDED_KINDS = {}
+    env.NEARBY_OUTLINE_OCCLUDED_MULTIPLIER = 0.6
+    env._radar_player = function()
+        return { unit = player, position = player.position, mode = "local", usable = true, reason = "ok", revision = 1 }
+    end
+    env._safe_unit_position = function(unit)
+        return unit and unit.position or nil
+    end
+    env._safe_unit_to_extension_map = function()
+        return nil
+    end
+
+    function mod:has_any_nearby_highlight_enabled()
+        return true
+    end
+
+    function mod:get_marker_scale_group(kind)
+        return kind == "saints_grudge_shrine" and "event_group" or nil
+    end
+
+    function mod:get_nearby_highlight_range()
+        return 10
+    end
+
+    function mod:get_nearby_highlight_color()
+        return { 255, 192, 160, 0 }
+    end
+
+    function mod:get_occluded_highlight_color()
+        return { 255, 1, 1, 1 }
+    end
+
+    mod._highlight_source_radar_targets = {
+        { unit = shrine, kind = "saints_grudge_shrine", position = shrine.position, distance_sq_3d = 9, meta = meta },
+    }
+
+    local highlights = env._collect_screen_highlight_targets()
+
+    env._sync_highlight_outlines()
+
+    local meshes = listed_meshes(engine.layers[shrine])
+
+    assert_equal(0, #highlights, "a usable shrine got a bracket instead of its outline")
+    assert_equal(true, engine.layers[shrine] and engine.layers[shrine].on, "a usable shrine has no outline")
+    assert_equal(true, meshes.g_body_01 and meshes.g_body_01_LOD1 and meshes.g_body_01_LOD2 and meshes.g_body_01_LOD3
+        and meshes.candles_01, "the shrine's body levels of detail and candles are not all listed")
+    assert_equal(nil, meshes.g_decals_01, "the shrine's floor decal was listed")
+
+    meta.interactable = false
+    highlights = env._collect_screen_highlight_targets()
+    env._sync_highlight_outlines()
+
+    assert_equal(0, #highlights, "a shrine prayed at got a bracket")
+    assert_equal(false, engine.layers[shrine].on, "a shrine prayed at kept its outline")
+
+    harness.settings.nearby_highlight_event = "highlight"
+    meta.interactable = true
+    highlights = env._collect_screen_highlight_targets()
+    assert_equal(1, #highlights, "a usable shrine lost its bracket with highlight markers")
+
+    meta.interactable = false
+    highlights = env._collect_screen_highlight_targets()
+    assert_equal(0, #highlights, "a shrine prayed at kept its bracket with highlight markers")
 end)
 
 local failures = {}
