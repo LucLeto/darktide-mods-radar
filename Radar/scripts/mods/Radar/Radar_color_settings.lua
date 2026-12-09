@@ -1067,6 +1067,16 @@ _add_marker({
     default = _color(255, 150, 190, 60),
     supports_highlight = true,
 })
+_add_marker({
+    kind = "saints_grudge_shrine",
+    anchor = "show_saints_grudge_shrine",
+    default = _color(255, 192, 160, 0),
+    supports_highlight = true,
+})
+-- The area a shrine grants Zeal Of The Faithful in, on the radar floor under its own toggle; the
+-- shrine's gold at an opacity below the hazard patches', so a hazard inside it stays readable.
+_add_radar_color("show_saints_grudge_shrine_area", "radar_saints_grudge_shrine_area", _color(80, 192, 160, 0),
+    "radar_saints_grudge_shrine_area_color")
 
 -- Respawn awareness. The defaults start from the colours Respawn Rewind draws its own markers
 -- in, so a player who turns the radar markers on recognises them, and they are Radar settings

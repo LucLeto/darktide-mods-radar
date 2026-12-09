@@ -2800,7 +2800,8 @@ return function(env)
     -- For a scan target that is always the case. The anchor position only feeds the occlusion
     -- test on the path where the game's marker exists; it never positions the bracket. A hazard
     -- barrel is placed on the live `c_explosion` node the game detonates from, then on its
-    -- tracked position, since a hanging barrel's origin is its ceiling mount.
+    -- tracked position, since a hanging barrel's origin is its ceiling mount. A Defend the Faithful
+    -- shrine is framed on the middle of its unit, like an objective, since its origin is the floor.
     -- tab: target radar target
     -- treturn: ?tab `{ x, y, z }`
     function _screen_highlight_projection_fallback_position(target)
@@ -2822,6 +2823,8 @@ return function(env)
                 position = _safe_unit_box_center(unit)
             elseif kind == "hazard_explosive_barrel" or kind == "hazard_fire_barrel" then
                 position = _safe_unit_node_position(unit, "c_explosion") or target.position
+            elseif kind == "saints_grudge_shrine" then
+                position = _safe_unit_box_center(unit)
             end
 
             position = position or _safe_unit_position(unit)
@@ -2897,7 +2900,8 @@ return function(env)
     -- `_mark_highlight_outline` instead and gets no entry, unless its unit cannot be outlined;
     -- then it keeps its bracket. A growth tentacle's outline goes on every eye still standing
     -- (`_growth_tentacle_eyes`), not only on the one carrying its marker, and a destroy target's
-    -- on the objective prop it stands for (`_destroy_objective_prop`).
+    -- on the objective prop it stands for (`_destroy_objective_prop`). A Defend the Faithful shrine
+    -- is highlighted only while a player can still pray there (`_saints_grudge_shrine_highlightable`).
     -- treturn: tab highlight entries
     function _collect_screen_highlight_targets()
         local highlights = _reuse_screen_highlight_output()
@@ -2930,6 +2934,7 @@ return function(env)
         local growth_tentacle_eyes = _growth_tentacle_eyes
         local tentacle_eyes = _scratch_growth_tentacle_eyes
         local destroy_objective_prop = _destroy_objective_prop
+        local saints_grudge_shrine_highlightable = _saints_grudge_shrine_highlightable
         local interactee_extension_map = _safe_unit_to_extension_map("interactee_system")
         local max_distance = mod:get_nearby_highlight_range()
         local max_distance_sq = max_distance * max_distance
@@ -2970,7 +2975,7 @@ return function(env)
                     highlight_mode_by_kind[kind] = mode
                 end
 
-                if mode then
+                if mode and (kind ~= "saints_grudge_shrine" or saints_grudge_shrine_highlightable(target)) then
                     local position = target.position
                     local distance_sq = target.distance_sq_3d
 

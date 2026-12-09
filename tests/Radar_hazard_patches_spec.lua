@@ -1494,7 +1494,8 @@ end
 -- Gas indicator, which asks for the game's UI renderer; a stand-in answers while the chunk loads.
 -- ?tab: options `colors` (colour by prefix), `settings`, `forward` (the view direction, north-up
 -- without), `gui` (false for a game without `Gui.triangle`), `patches` (false for a mod without
--- the module's method), `zones` (false for a mod without the Pox Gas module's method) and `plain`
+-- the module's method), `zones` (false for a mod without the Pox Gas module's method), `areas` (false
+-- for a mod without the shrine areas' method) and `plain`
 -- (engine stand-ins that create nothing and only count triangles)
 local function new_renderer(options)
     options = options or {}
@@ -1565,6 +1566,16 @@ local function new_renderer(options)
             end
 
             return harness.zones, #harness.zones
+        end
+    end
+
+    if options.areas ~= false then
+        function mod:get_saints_grudge_shrine_area_patches()
+            if harness.areas == nil then
+                return nil, nil
+            end
+
+            return harness.areas, #harness.areas
         end
     end
 
@@ -1716,6 +1727,42 @@ test("the layer is active only while a patch has a rectangle to draw", function(
 
     assert_equal(false, older.renderer.is_active(), "active without the module's method")
     assert_equal(0, #older.draw(1, { x = 0, y = 0, z = 0 }, 25), "a draw without the module's method")
+end)
+
+-- The area a Defend the Faithful shrine grants its buff in is family 7, in the shrine's gold. It
+-- makes the layer active on its own and lies under everything else, so a hazard inside it reads.
+test("a shrine area is drawn first, under the gas zones and the patches, in the shrine gold", function()
+    local SHRINE_AREA = 7
+    local AREA_GOLD = { 80, 192, 160, 0 }
+    local harness = new_renderer()
+    local player = { x = 0, y = 0, z = 0 }
+
+    harness.areas = { fake_patch(SHRINE_AREA, { { -3, -3, 3, 3, 0 } }) }
+    assert_equal(true, harness.renderer.is_active(), "inactive with a shrine area alone")
+
+    local alone = harness.draw(1, player, 25)
+    local area_triangles = #alone
+
+    assert_true(area_triangles >= 2, "the shrine area was not drawn")
+
+    for i = 1, area_triangles do
+        assert_true(same_color(alone[i][8], AREA_GOLD), "the shrine area is not drawn in the shrine gold")
+    end
+
+    harness.zones = { fake_patch(POX_GAS, { { 1, 1, 2, 2, 0 } }) }
+    harness.patches = { fake_patch(FIRE, { { 1, 1, 2, 2, 0 } }) }
+
+    local all = harness.draw(2, player, 25)
+
+    assert_equal(area_triangles + 4, #all, "the gas zone and the patch were not drawn with the area")
+
+    for i = 1, area_triangles do
+        assert_true(same_color(all[i][8], AREA_GOLD), "something was drawn before the shrine area")
+    end
+
+    for i = area_triangles + 1, #all do
+        assert_true(not same_color(all[i][8], AREA_GOLD), "the shrine area was drawn over the gas or the patch")
+    end
 end)
 
 test("a rectangle on the player's floor is two triangles in its family's colour", function()
@@ -2211,7 +2258,7 @@ test("debug mode counts a draw at most every five seconds", function()
         fake_patch(GAS, { { 3, 1, 4, 2, 0 } }, true),
     }
     harness.draw(100, player, 25)
-    assert_equal("[Radar] hazard layer | patches=2 pox_gas=0 electric=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0 zones=0",
+    assert_equal("[Radar] hazard layer | patches=2 pox_gas=0 electric=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0 zones=0 shrine_areas=0",
         harness.lines[1], "the count line")
 
     harness.draw(102, player, 25)
@@ -2226,11 +2273,11 @@ test("debug mode counts a draw at most every five seconds", function()
         fake_patch(POX_GAS, { { 7, 1, 8, 2, 0 }, { 7, 2, 8, 3, 5 }, { 7, 3, 8, 4, 50 } }),
     }
     harness.draw(110, player, 25)
-    assert_equal("[Radar] hazard layer | patches=2 pox_gas=3 electric=0 full=2 faint=4 triangles=12 floors=+7.0/-7.0 zones=0",
+    assert_equal("[Radar] hazard layer | patches=2 pox_gas=3 electric=0 full=2 faint=4 triangles=12 floors=+7.0/-7.0 zones=0 shrine_areas=0",
         harness.lines[3], "the count line with Pox Gas zones")
     harness.patches = nil
     harness.draw(115, player, 25)
-    assert_equal("[Radar] hazard layer | patches=0 pox_gas=3 electric=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0 zones=0",
+    assert_equal("[Radar] hazard layer | patches=0 pox_gas=3 electric=0 full=1 faint=2 triangles=6 floors=+7.0/-7.0 zones=0 shrine_areas=0",
         harness.lines[4], "the count line with zones alone")
 
     local quiet = new_renderer()

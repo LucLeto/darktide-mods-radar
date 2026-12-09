@@ -145,6 +145,21 @@ test("every objective category is framed on its box", function()
     end
 end)
 
+-- A Defend the Faithful shrine stands on its origin, which is the floor, so a
+-- bracket there would frame its base; it is framed on the middle of its box.
+test("a Defend the Faithful shrine is framed on the middle of its box", function()
+    local harness = new_harness()
+    local shrine = { position = { x = 2, y = 3, z = 0 } }
+
+    harness.boxes[shrine] = { x = 2.1, y = 3.2, z = 1.9 }
+
+    local placed = harness.place({ unit = shrine, kind = "saints_grudge_shrine" })
+
+    assert_near(2.1, placed.x, "the shrine's bracket is not on its box centre")
+    assert_near(3.2, placed.y, "the shrine's bracket is not on its box centre")
+    assert_near(1.9, placed.z, "the shrine's bracket is not on its box centre, or got a lift")
+end)
+
 -- #103 lowered the pickup bracket to the item's origin on purpose: the node sits
 -- above a pickup where the prompt floats, and with no prompt a bracket up there
 -- looks detached. A box centre would move it again, so pickups must not get it.

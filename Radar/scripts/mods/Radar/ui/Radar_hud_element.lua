@@ -732,6 +732,11 @@ local PRESENTATIONS = {
     pickup_saints = LIVE_EVENT_ARTWORK_BY_KIND.pickup_saints.fallback,
     pickup_leftover = LIVE_EVENT_ARTWORK_BY_KIND.pickup_leftover.fallback,
     pickup_stolen_rations = LIVE_EVENT_ARTWORK_BY_KIND.pickup_stolen_rations.fallback,
+    saints_grudge_shrine = {
+        icon = "content/ui/materials/icons/mission_types/mission_type_horde",
+        color = _widget_color(255, 192, 160, 0),
+        size = 28,
+    },
     crate_unknown = {
         icon = "content/ui/materials/icons/engrams/engram_rarity_04",
         color = WHITE_WIDGET_COLOR,

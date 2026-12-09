@@ -514,6 +514,10 @@ local MARKER_DROPDOWN_PRESENTATIONS = {
         icon = "content/ui/materials/icons/pocketables/hud/auspex_scanner",
         icon_colour = RadarColorSettings.default_marker_color("pocketable_corrupted_auspex_scanner"),
     },
+    show_saints_grudge_shrine = {
+        icon = "content/ui/materials/icons/mission_types/mission_type_horde",
+        icon_colour = RadarColorSettings.default_marker_color("saints_grudge_shrine"),
+    },
     show_respawn_active = {
         icon_glyph = "\238\128\133", -- U+E005, Darktide respawn point glyph
         icon_colour = RadarColorSettings.default_marker_color("respawn_active"),
@@ -2445,6 +2449,18 @@ return {
                                 _artwork_icon_off_dropdown("show_saints", "artwork"),
                                 _artwork_icon_off_dropdown("show_leftover", "artwork"),
                                 _artwork_icon_off_dropdown("show_stolen_rations", "artwork"),
+                                {
+                                    setting_id = "show_saints_grudge_shrine",
+                                    type = "checkbox",
+                                    default_value = true,
+                                    sub_widgets = {
+                                        {
+                                            setting_id = "show_saints_grudge_shrine_area",
+                                            type = "checkbox",
+                                            default_value = true,
+                                        },
+                                    },
+                                },
                             },
                         },
                     },

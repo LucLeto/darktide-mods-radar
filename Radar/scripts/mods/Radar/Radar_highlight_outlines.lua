@@ -7,8 +7,9 @@
 -- or the mission ends. A unit that cannot take the layer (no meshes, or the engine refuses it) is
 -- remembered for the mission and keeps its highlight bracket. A unit a player carries is never
 -- outlined. An outline covers every mesh of a unit, including hidden meshes and ones the game
--- never draws, so on units where those showed (hanging hazard barrels, Heretic Idols) the layer is
--- limited to the meshes of their visible shape.
+-- never draws, so on units where those showed (hanging hazard barrels, Heretic Idols) or would show
+-- (the floor decal of a Defend the Faithful shrine) the layer is limited to the meshes of their
+-- visible shape.
 --
 -- The colour is written again every time an outline is switched on, to the unit and to its
 -- child units, as the game's `OutlineSystem` does; a colour written only while the layer was off
@@ -80,13 +81,16 @@ return function(env)
     --- Locomotion state of a luggable a player is carrying.
     local CARRIED_LOCOMOTION_STATE = "carried"
 
-    --- Meshes the outline layer is limited to, by the root node of the unit they belong to.
+    --- Meshes the outline layer is limited to, by a node of the unit they belong to, its root node where its name is known.
     -- The names were read from the units' resources. A hanging hazard barrel (`rp_hazard_sphere_01`)
     -- keeps the meshes of its exploded state hidden in a `broken` visibility group, which a layer
     -- on every mesh drew as arcs around it; its sphere, ceiling mount and cables are listed, its
     -- decals are not. A Heretic Idol, standing (`rp_collectible_destructible_01`) or hanging
     -- (`rp_collectible_destructible_01_hanging`), carries a glow box and a convex collision hull,
-    -- which drew a box of flat planes around it; its body's four levels of detail are listed.
+    -- which drew a box of flat planes around it; its body's four levels of detail are listed. A
+    -- Defend the Faithful shrine, whose root node's name is unknown, is found by its `candles_01`
+    -- mesh. It lies on a floor decal 2.8 m across, whose outline would be a flat rectangle; its
+    -- body's four levels of detail and its candles are listed.
     local OUTLINE_MESHES_BY_ROOT_NODE = {
         rp_hazard_sphere_01 = {
             "g_hazard_sphere_01",
@@ -105,6 +109,13 @@ return function(env)
             "g_collectible_destructible_01_hanging_body_LOD1",
             "g_collectible_destructible_01_hanging_body_LOD2",
             "g_collectible_destructible_01_hanging_body_LOD3",
+        },
+        candles_01 = {
+            "g_body_01",
+            "g_body_01_LOD1",
+            "g_body_01_LOD2",
+            "g_body_01_LOD3",
+            "candles_01",
         },
     }
 

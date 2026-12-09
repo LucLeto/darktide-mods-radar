@@ -1,9 +1,10 @@
---- Draws the game's fire, gas and slime patches, the Pox Gas zones and electric floors over the radar's floor.
+--- Draws the game's fire, gas and slime patches, the Pox Gas zones, electric floors and shrine areas over the radar's floor.
 -- `Radar_hazard_patches.lua` keeps every patch as world rectangles, each with one height, and
--- `Radar_pox_gas.lua` keeps the mission's gas zones and `Radar_electric_floors.lua` the live
--- electric floors the same way. This layer projects them onto the same view-aligned basis as
--- the radar markers, north-up without a view direction as they are, and submits each as two
--- triangles through `Radar_triangle_clipper.lua`, in the colour of the patch's family.
+-- `Radar_pox_gas.lua` keeps the mission's gas zones, `Radar_electric_floors.lua` the live
+-- electric floors and `Radar_events.lua` the areas the Defend the Faithful shrines grant their
+-- buff in the same way. This layer projects them onto the same view-aligned basis as the radar
+-- markers, north-up without a view direction as they are, and submits each as two triangles
+-- through `Radar_triangle_clipper.lua`, in the colour of the patch's family.
 --
 -- A rectangle is judged by its own height against the Radar player's, with the floor rules of
 -- the map geometry layers. Within the current floor band it is drawn in the family's colour.
@@ -11,8 +12,9 @@
 -- that colour's opacity, so a patch on another deck never reads as one at the player's feet.
 -- Beyond the floor ranges it is not drawn. A patch marked faint, the buildup of the Karnak
 -- Twins' gas, a Pox Gas zone whose gas only warns and an electric floor while it charges, takes
--- the faint look on every floor. The Pox Gas zones are drawn first, the electric floors over them
--- and the patches over both, so a fire inside the gas or on a live floor stays readable. Within
+-- the faint look on every floor. The shrine areas are drawn first, the Pox Gas zones over them,
+-- the electric floors over those and the patches over all three, so a fire inside the gas or on a
+-- live floor stays readable, and a hazard inside a shrine's area too. Within
 -- each, the faint rectangles are drawn first and the full ones over them, in
 -- the order the patches appeared, so nothing changes place between frames where patches overlap.
 --
@@ -94,8 +96,8 @@ end
 -- ----------------------------------------------------------------------------
 
 --- Colour setting prefix of each hazard family, by the family index a patch carries (fire, gas,
--- slime, Tox Flamer fire, Pox Gas zone and electric floor), and the colours used until the colour
--- runtime is available.
+-- slime, Tox Flamer fire, Pox Gas zone, electric floor and Defend the Faithful shrine area), and
+-- the colours used until the colour runtime is available.
 local FAMILY_COLOR_PREFIXES = {
     "radar_hazard_fire",
     "radar_hazard_gas",
@@ -103,6 +105,7 @@ local FAMILY_COLOR_PREFIXES = {
     "radar_hazard_tox_fire",
     "radar_navmesh_pox_gas",
     "radar_hazard_electric_floor",
+    "radar_saints_grudge_shrine_area",
 }
 local FAMILY_FALLBACK_COLORS = {
     { 110, 255, 120, 30 },
@@ -111,9 +114,10 @@ local FAMILY_FALLBACK_COLORS = {
     { 130, 50, 255, 80 },
     { 90, 130, 220, 40 },
     { 110, 120, 120, 255 },
+    { 80, 192, 160, 0 },
 }
 --- Number of engine colours a draw can need; a full and a faint look per family.
-local FRAME_COLOR_SLOTS = 12
+local FRAME_COLOR_SLOTS = 14
 --- Share of a colour's opacity the faint look keeps.
 local FAINT_OPACITY = 0.4
 --- Floor rules of the map geometry layers; the half height of the current floor band around the
@@ -971,9 +975,9 @@ end
 -- A patch and a rectangle that cannot reach the radar shape or the floor ranges are skipped
 -- before anything is projected; the shape test takes the point of the rectangle nearest to the
 -- player, against the range for a circle and against the square's diagonal otherwise, and the
--- clipper cuts what remains to the shape. The Pox Gas zones are drawn first, the electric
--- floors next and the patches last, and for each of the three the first pass draws the faint
--- rectangles and the second the full ones.
+-- clipper cuts what remains to the shape. The Defend the Faithful shrine areas are drawn first,
+-- the Pox Gas zones next, then the electric floors and the patches last, and for each of the four
+-- the first pass draws the faint rectangles and the second the full ones.
 -- The hazard zones follow, over the patches. In debug mode the counts of a draw are written at
 -- most every `METRICS_LOG_INTERVAL` seconds.
 -- tab: ui_renderer active UI renderer
@@ -986,6 +990,8 @@ end
 -- number: range radar range in metres
 -- ?number: z layer offset above the pass start layer
 -- string: radar_style radar style; anything but `circle` is clipped as a square
+-- ?tab: areas Defend the Faithful shrine areas from `mod:get_saints_grudge_shrine_area_patches`
+-- ?int: area_count number of areas
 -- ?tab: zones Pox Gas zones from `mod:get_pox_gas_patches`
 -- ?int: zone_count number of zones
 -- ?tab: floors live electric floors from `mod:get_electric_floor_patches`
@@ -997,8 +1003,8 @@ end
 -- ?number: icon_scale the markers' icon scale, which the zone icons follow
 -- ?number: hazard_t the time the hazard zones are timed in
 local function _draw_patches(ui_renderer, t, player_pos, rotation, center_x, center_y, projection_radius, range, z,
-                             radar_style, zones, zone_count, floors, floor_count, patches, patch_count, hazard_zones,
-                             hazard_zone_count, icon_scale, hazard_t)
+                             radar_style, areas, area_count, zones, zone_count, floors, floor_count, patches,
+                             patch_count, hazard_zones, hazard_zone_count, icon_scale, hazard_t)
     if not player_pos then
         return
     end
@@ -1058,17 +1064,20 @@ local function _draw_patches(ui_renderer, t, player_pos, rotation, center_x, cen
     local drawn_faint = 0
     local drawn_zone_rects = 0
     local drawn_floor_rects = 0
+    local drawn_area_rects = 0
 
     for slot = 1, FRAME_COLOR_SLOTS do
         frame_colors[slot] = false
     end
 
-    for source = 1, 3 do
+    for source = 1, 4 do
         local list, list_count = patches, patch_count
 
         if source == 1 then
-            list, list_count = zones, zone_count
+            list, list_count = areas, area_count
         elseif source == 2 then
+            list, list_count = zones, zone_count
+        elseif source == 3 then
             list, list_count = floors, floor_count
         end
 
@@ -1136,8 +1145,10 @@ local function _draw_patches(ui_renderer, t, player_pos, rotation, center_x, cen
                                     end
 
                                     if source == 1 then
-                                        drawn_zone_rects = drawn_zone_rects + 1
+                                        drawn_area_rects = drawn_area_rects + 1
                                     elseif source == 2 then
+                                        drawn_zone_rects = drawn_zone_rects + 1
+                                    elseif source == 3 then
                                         drawn_floor_rects = drawn_floor_rects + 1
                                     end
                                 end
@@ -1180,8 +1191,8 @@ local function _draw_patches(ui_renderer, t, player_pos, rotation, center_x, cen
         _next_metrics_log_t = t + METRICS_LOG_INTERVAL
         mod:info(string_format(
             "[Radar] hazard layer | patches=%d pox_gas=%d electric=%d full=%d faint=%d triangles=%d floors=+%.1f/-%.1f "
-                .. "zones=%d", patch_count or 0, drawn_zone_rects, drawn_floor_rects, drawn_full, drawn_faint, drawn,
-            range_above, range_below, drawn_hazard_zones))
+                .. "zones=%d shrine_areas=%d", patch_count or 0, drawn_zone_rects, drawn_floor_rects, drawn_full,
+            drawn_faint, drawn, range_above, range_below, drawn_hazard_zones, drawn_area_rects))
     end
 end
 
@@ -1192,14 +1203,21 @@ end
 --- Module interface consumed by `ui/Radar_hud_element.lua`.
 local RadarHazardPatches = {}
 
---- Returns whether there is a hazard patch, a Pox Gas zone, an electric floor or a hazard zone to draw this frame.
+--- Returns whether there is a hazard patch, a Pox Gas zone, an electric floor, a shrine area or a hazard zone to draw this frame.
 -- True while `Gui.triangle` exists and a followed patch or a gas zone has a rectangle, an electric
--- floor is live or a hazard zone is visible, whatever the map geometry source is. The HUD element
--- then draws the radar frame in two parts around the layer.
+-- floor is live, a Defend the Faithful shrine area is listed or a hazard zone is visible, whatever
+-- the map geometry source is. The HUD element then draws the radar frame in two parts around the
+-- layer.
 -- treturn: bool
 function RadarHazardPatches.is_active()
     if Gui_triangle == nil then
         return false
+    end
+
+    local get_saints_grudge_shrine_area_patches = mod.get_saints_grudge_shrine_area_patches
+
+    if get_saints_grudge_shrine_area_patches ~= nil and get_saints_grudge_shrine_area_patches(mod) ~= nil then
+        return true
     end
 
     local get_hazard_patches = mod.get_hazard_patches
@@ -1249,12 +1267,18 @@ function RadarHazardPatches.draw(ui_renderer, t, player_pos, rotation, center_x,
     local get_hazard_patches = mod.get_hazard_patches
     local get_pox_gas_patches = mod.get_pox_gas_patches
     local get_electric_floor_patches = mod.get_electric_floor_patches
+    local get_saints_grudge_shrine_area_patches = mod.get_saints_grudge_shrine_area_patches
     local get_hazard_zones = mod.get_hazard_zones
     local patches, patch_count = nil, nil
     local zones, zone_count = nil, nil
     local floors, floor_count = nil, nil
+    local areas, area_count = nil, nil
     local hazard_zones, hazard_zone_count = nil, nil
     local hazard_t = nil
+
+    if get_saints_grudge_shrine_area_patches then
+        areas, area_count = get_saints_grudge_shrine_area_patches(mod)
+    end
 
     if get_hazard_patches then
         patches, patch_count = get_hazard_patches(mod)
@@ -1280,7 +1304,7 @@ function RadarHazardPatches.draw(ui_renderer, t, player_pos, rotation, center_x,
         end
     end
 
-    if patches == nil and zones == nil and floors == nil and hazard_zones == nil then
+    if patches == nil and zones == nil and floors == nil and areas == nil and hazard_zones == nil then
         return
     end
 
@@ -1298,8 +1322,8 @@ function RadarHazardPatches.draw(ui_renderer, t, player_pos, rotation, center_x,
     end
 
     local ok, err = pcall(_draw_patches, ui_renderer, t, player_pos, rotation, center_x, center_y, projection_radius,
-        range, z, radar_style, zones, zone_count, floors, floor_count, patches, patch_count, hazard_zones,
-        hazard_zone_count, icon_scale, hazard_t)
+        range, z, radar_style, areas, area_count, zones, zone_count, floors, floor_count, patches, patch_count,
+        hazard_zones, hazard_zone_count, icon_scale, hazard_t)
 
     if not ok then
         _failed_until_t = t + DRAW_FAILURE_COOLDOWN

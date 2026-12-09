@@ -2611,8 +2611,8 @@ do
     end
 
     -- A patch carries its family as an index, and the layer colours it by that index: the three
-    -- families, the Dreg Tox Flamer's fire, the Pox Gas zones and the electrified floors, with the
-    -- defaults as fallbacks.
+    -- families, the Dreg Tox Flamer's fire, the Pox Gas zones, the electrified floors and the areas of
+    -- the Defend the Faithful shrines, with the defaults as fallbacks.
     local LAYER_PREFIXES = {
         "radar_hazard_fire",
         "radar_hazard_gas",
@@ -2620,6 +2620,7 @@ do
         "radar_hazard_tox_fire",
         "radar_navmesh_pox_gas",
         "radar_hazard_electric_floor",
+        "radar_saints_grudge_shrine_area",
     }
     local asked_prefixes = ""
     local fallbacks = ""
@@ -2633,12 +2634,13 @@ do
 
     check(hazard_renderer_source:match("local FAMILY_COLOR_PREFIXES = {(.-)" .. LF .. "}") == asked_prefixes
         and hazard_renderer_source:match("local FAMILY_FALLBACK_COLORS = {(.-)" .. LF .. "}") == fallbacks,
-        "the hazard patch layer's colours and fallbacks are not the six colour settings and their defaults")
+        "the hazard patch layer's colours and fallbacks are not the seven colour settings and their defaults")
     check(hazard_source:find("    local FAMILY_FIRE = 1" .. LF .. "    local FAMILY_GAS = 2" .. LF
         .. "    local FAMILY_SLIME = 3" .. LF .. "    local FAMILY_TOX_FIRE = 4" .. LF, 1, true) ~= nil
         and pox_gas_source:find("    local HAZARD_FAMILY_POX_GAS = 5" .. LF, 1, true) ~= nil
         and assert(io.open("Radar/scripts/mods/Radar/Radar_electric_floors.lua")):read("*a"):find(
-            "    local HAZARD_FAMILY_ELECTRIC_FLOOR = 6" .. LF, 1, true) ~= nil,
+            "    local HAZARD_FAMILY_ELECTRIC_FLOOR = 6" .. LF, 1, true) ~= nil
+        and events_source:find("    local SAINTS_GRUDGE_SHRINE_AREA_FAMILY = 7" .. LF, 1, true) ~= nil,
         "a family index does not point at its colour in the hazard patch layer")
     check(hazard_renderer_source:find("    local get_pox_gas_patches = mod.get_pox_gas_patches" .. LF, 1, true) ~= nil
         and pox_gas_source:find("    function mod:get_pox_gas_patches()" .. LF, 1, true) ~= nil

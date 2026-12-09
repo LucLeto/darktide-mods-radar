@@ -115,6 +115,7 @@ local REQUIRED_PACKAGES = {
     "packages/ui/material_sets/circumstances",
     "packages/ui/views/expedition_view/expedition_view",
     "packages/content/live_events/saints/live_event_saints_ui_assets",
+    "packages/ui/views/mission_board_view/mission_board_view",
     "content/ui/materials/icons/notifications/tech_dropped",
 }
 
@@ -409,6 +410,56 @@ do
         and karnak_icon.icon_style == (option_of("show_karnak_twins", "icon") or {}).icon_style
         and same_color(karnak_icon.icon_style.color, ColorSettings.default_color("enemy_boss_marker")),
         "Rodin Karnak's option does not show his emblem in the boss colour the other bosses share")
+end
+
+-- The shrines of Defend the Faithful follow the Stolen Rations among the Event items as an Icon / Off
+-- dropdown shown by default. The option shows the game's horde mission icon in the shrine colour, and
+-- the shrine's marker and highlight colours hide with it.
+do
+    local events = (widget_by_id.event_group or {}).sub_widgets or {}
+    local follows_rations = false
+
+    for i = 2, #events do
+        if events[i].setting_id == "show_saints_grudge_shrine" then
+            follows_rations = events[i - 1].setting_id == "show_stolen_rations"
+        end
+    end
+
+    local shrine = widget_by_id.show_saints_grudge_shrine or {}
+    local shrine_icon = option_of("show_saints_grudge_shrine", "icon") or {}
+
+    check(parent_id("show_saints_grudge_shrine") == "event_group" and follows_rations
+        and shrine.type == "dropdown" and shrine.default_value == "icon" and #(shrine.options or {}) == 2
+        and option_of("show_saints_grudge_shrine", "off") ~= nil
+        and shrine.tooltip == "show_saints_grudge_shrine_tooltip",
+        "the Defend the Faithful shrines are not an Icon / Off Event dropdown after the Stolen Rations that is "
+            .. "shown by default")
+    check(shrine_icon.icon == "content/ui/materials/icons/mission_types/mission_type_horde"
+        and shrine_icon.icon_style ~= nil
+        and same_color(shrine_icon.icon_style.color, ColorSettings.default_color("saints_grudge_shrine_marker")),
+        "the shrine option does not show the horde mission icon in the shrine colour")
+    check(shows("show_saints_grudge_shrine", "icon", "saints_grudge_shrine_marker_color")
+        and shows("show_saints_grudge_shrine", "icon", "saints_grudge_shrine_highlight_color")
+        and not shows("show_saints_grudge_shrine", "off", "saints_grudge_shrine_marker_color"),
+        "the shrine colours are not shown only while the shrines are")
+
+    -- The area a shrine grants Zeal Of The Faithful in is a checkbox under the shrines, on by default
+    -- and shown while they are, with its translucent gold under it.
+    local area = widget_by_id.show_saints_grudge_shrine_area or {}
+    local area_color = widget_by_id.radar_saints_grudge_shrine_area_color or {}
+    local area_default = area_color.default_value or {}
+
+    check(parent_id("show_saints_grudge_shrine_area") == "show_saints_grudge_shrine"
+        and area.type == "checkbox" and area.default_value == true
+        and area.tooltip == "show_saints_grudge_shrine_area_tooltip"
+        and shows("show_saints_grudge_shrine", "icon", "show_saints_grudge_shrine_area")
+        and not shows("show_saints_grudge_shrine", "off", "show_saints_grudge_shrine_area"),
+        "the shrine area is not a checkbox under the shrines that is on by default and shown while they are")
+    check(parent_id("radar_saints_grudge_shrine_area_color") == "show_saints_grudge_shrine_area"
+        and area_color.type == "color"
+        and (area_default[1] or 255) < 255 and area_default[2] == 192 and area_default[3] == 160
+        and area_default[4] == 0,
+        "the shrine area colour is not a translucent shrine gold under its checkbox")
 end
 check(parent_id("enemy_horde_marker_color") == "show_enemy_horde", "the horde colour is not under the horde marker")
 check(shows("show_mission_objective_hacking", "icon_distance", "mission_objective_hacking_marker_color"),

@@ -20,8 +20,9 @@
 --
 -- Installer module, installed with the feature modules into Radar's shared runtime environment
 -- (see `Radar.lua`). Contributes `_scan_electric_floors` and `_reset_electric_floor_state`, the
--- `mod` method `get_electric_floor_patches` for `ui/Radar_hazard_patch_renderer.lua`, and chains
--- `mod.on_disabled`. Relies on `_safe_extension_system`, `_safe_unit_alive` and
+-- `mod` method `get_electric_floor_patches` for `ui/Radar_hazard_patch_renderer.lua`, the volume
+-- reader `_read_volume_footprint` and sampler `_sample_volume_footprint` the shrine areas of
+-- `Radar_events.lua` share, and chains `mod.on_disabled`. Relies on `_safe_extension_system`, `_safe_unit_alive` and
 -- `_safe_gameplay_time` from `Radar_runtime_helpers.lua`.
 -- module: Radar_electric_floors
 -- author: LucLeto
@@ -156,7 +157,7 @@ return function(env)
     -- Discovery
     -- ----------------------------------------------------------------------------
 
-    --- Reads a floor unit's damage volume into its floor; run inside `pcall` by `_discover`.
+    --- Reads a floor unit's volume, the floor's `volume_name`, into its floor; run inside `pcall` by `_discover`.
     -- The volume's points are its bottom corners in world space, and it reaches its height above
     -- them. The cells to sample are those whose centre lies within the points' bounds, asked at
     -- the middle of the height. The blocks lie at the volume's base, lifted just enough for the
@@ -165,6 +166,7 @@ return function(env)
     -- treturn: bool whether the volume can be read
     local function _read_volume(floor)
         local unit = floor.unit
+        local volume_name = floor.volume_name
         local unit_api = Unit
 
         if type(unit_api) ~= "table" or type(unit_api.has_volume) ~= "function"
@@ -173,7 +175,7 @@ return function(env)
             return false
         end
 
-        if unit_api.has_volume(unit, DAMAGE_VOLUME_NAME) ~= true then
+        if unit_api.has_volume(unit, volume_name) ~= true then
             return false
         end
 
@@ -183,7 +185,7 @@ return function(env)
         local z_sum = 0
         local point_count = 0
 
-        for _, point in pairs(unit_api.volume_points(unit, DAMAGE_VOLUME_NAME)) do
+        for _, point in pairs(unit_api.volume_points(unit, volume_name)) do
             local x, y, z = point.x, point.y, point.z
 
             if x < min_x then
@@ -214,7 +216,7 @@ return function(env)
             point_count = point_count + 1
         end
 
-        local height = unit_api.volume_height(unit, DAMAGE_VOLUME_NAME)
+        local height = unit_api.volume_height(unit, volume_name)
 
         if not (point_count >= 3 and type(height) == "number" and height > 0 and height < math_huge
                 and max_x - min_x < MAX_FOOTPRINT_SPAN and max_y - min_y < MAX_FOOTPRINT_SPAN
@@ -263,6 +265,7 @@ return function(env)
         return {
             id = id,
             unit = unit,
+            volume_name = DAMAGE_VOLUME_NAME,
             component = component,
             damage = damage,
             readable = false,
@@ -374,7 +377,7 @@ return function(env)
     local function _sample_rows(floor, budget)
         local is_inside = Unit.is_point_inside_volume
         local vector3 = Vector3
-        local volume_name = DAMAGE_VOLUME_NAME
+        local volume_name = floor.volume_name
         local unit = floor.unit
         local rects = floor.rects
         local n = floor.rect_count * 5
@@ -447,6 +450,14 @@ return function(env)
 
         return used
     end
+
+    --- The volume reader and the footprint sampler, shared with the Defend the Faithful shrine areas.
+    -- `Radar_events.lua` samples the area a shrine grants its buff in the same way, from a record
+    -- shaped like a floor's footprint part: `unit`, `volume_name`, `rects`, `rect_count`, the bounds,
+    -- `sample_z`, `col0`, `col1`, `row1`, `next_row`, `footprint_done`, `open`, `next_open`,
+    -- `open_count` and `cells`. Both raise when the engine refuses a call, so they run inside `pcall`.
+    _read_volume_footprint = _read_volume
+    _sample_volume_footprint = _sample_rows
 
     --- Advances a floor's footprint and returns the cells it sampled.
     -- A failing step switches the floor off for the level and is logged once in debug mode; a
