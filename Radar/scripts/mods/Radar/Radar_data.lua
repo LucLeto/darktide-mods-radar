@@ -1170,7 +1170,8 @@ end
 --- Adds the colour widgets of every widget with anchored colours, recursively.
 -- A checkbox or dropdown owns its colours as its first sub widgets, so DMF hides them while it is
 -- off; colours marked `shared`, and the colours of any other widget, follow the widget as
--- siblings. Under a dropdown with `icon_color_mode`, icon colours are only shown in that mode.
+-- siblings. A colour with a `show_in_mode` of its own is shown only in those modes; otherwise,
+-- under a dropdown with `icon_color_mode`, icon colours are only shown in that mode.
 -- Widgets with `skip_color_settings` get none.
 -- tab: widgets widget list, modified in place
 local function _insert_color_settings(widgets)
@@ -1203,7 +1204,9 @@ local function _insert_color_settings(widgets)
                         widget.sub_widgets = sub_widgets
                     end
 
-                    if widget.icon_color_mode and descriptor.label_role == "icon" then
+                    if descriptor.show_in_mode ~= nil then
+                        color_widget.show_in_mode = descriptor.show_in_mode
+                    elseif widget.icon_color_mode and descriptor.label_role == "icon" then
                         color_widget.show_in_mode = widget.icon_color_mode
                     end
 
@@ -1477,10 +1480,32 @@ local function _apply_marker_enabled_dropdowns(widgets)
     end
 end
 
+--- Returns whether a sub widget's `show_in_mode` shows it under a dropdown option.
+-- param: show_in_mode nil, one option value or a list of option values
+-- string: value option value
+-- treturn: bool
+local function _shows_in_mode(show_in_mode, value)
+    if show_in_mode == nil or show_in_mode == value then
+        return true
+    end
+
+    if type(show_in_mode) ~= "table" then
+        return false
+    end
+
+    for i = 1, #show_in_mode do
+        if show_in_mode[i] == value then
+            return true
+        end
+    end
+
+    return false
+end
+
 --- Gives every dropdown with sub widgets the option `show_widgets` DMF hides them by, recursively.
 -- `off` shows none of them. Every other option shows the sub widgets without a `show_in_mode`
--- and those whose `show_in_mode` is that option's value. Checkboxes need nothing, since DMF hides
--- their sub widgets while they are unticked.
+-- and those whose `show_in_mode` is that option's value or lists it. Checkboxes need nothing,
+-- since DMF hides their sub widgets while they are unticked.
 -- tab: widgets widget list, modified in place
 local function _apply_sub_widget_visibility(widgets)
     for i = 1, #widgets do
@@ -1500,9 +1525,7 @@ local function _apply_sub_widget_visibility(widgets)
                         local show_widgets = {}
 
                         for child_index = 1, #sub_widgets do
-                            local show_in_mode = sub_widgets[child_index].show_in_mode
-
-                            if show_in_mode == nil or show_in_mode == option.value then
+                            if _shows_in_mode(sub_widgets[child_index].show_in_mode, option.value) then
                                 show_widgets[#show_widgets + 1] = child_index
                             end
                         end
@@ -2233,6 +2256,34 @@ return {
                                     setting_id = "show_stimm_supply_deployable",
                                     type = "checkbox",
                                     default_value = true,
+                                },
+                                {
+                                    setting_id = "improved_deployables_look",
+                                    type = "dropdown",
+                                    default_value = "icon_and_color",
+                                    options = {
+                                        _dropdown_option("radar_outline_off", "off"),
+                                        _dropdown_option("improved_deployables_look_icon", "icon"),
+                                        _dropdown_option("improved_deployables_look_color", "color"),
+                                        _dropdown_option("improved_deployables_look_icon_and_color", "icon_and_color"),
+                                    },
+                                    sub_widgets = {
+                                        {
+                                            setting_id = "improved_deployables_show_on",
+                                            type = "dropdown",
+                                            default_value = "all",
+                                            options = {
+                                                _dropdown_option("improved_deployables_show_on_all", "all"),
+                                                _dropdown_option("improved_deployables_show_on_collectible", "collectible"),
+                                                _dropdown_option("improved_deployables_show_on_deployed", "deployed"),
+                                            },
+                                        },
+                                        {
+                                            setting_id = "improved_deployables_estimate",
+                                            type = "checkbox",
+                                            default_value = true,
+                                        },
+                                    },
                                 },
                             },
                         },

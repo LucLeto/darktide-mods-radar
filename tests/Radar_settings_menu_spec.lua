@@ -109,7 +109,8 @@ for i = 1, #(packages or {}) do
     seen_packages[package_name] = true
 end
 
--- A few the settings menu's own dropdown icons come from, so a truncated list is noticed.
+-- A few the settings menu's own dropdown icons and the improved crates' upgrade icon come from, so a
+-- truncated list is noticed.
 local REQUIRED_PACKAGES = {
     "packages/ui/views/inventory_view/inventory_view",
     "packages/ui/material_sets/circumstances",
@@ -117,6 +118,7 @@ local REQUIRED_PACKAGES = {
     "packages/content/live_events/saints/live_event_saints_ui_assets",
     "packages/ui/views/mission_board_view/mission_board_view",
     "content/ui/materials/icons/notifications/tech_dropped",
+    "packages/ui/views/crafting_view/crafting_view",
 }
 
 for i = 1, #REQUIRED_PACKAGES do
@@ -527,6 +529,89 @@ check(parent_id("pickup_ammo_cache_deployable_highlight_color") == "show_ammo_cr
 check(parent_id("broker_stimm_field_crate_deployable_marker_color") == "show_stimm_supply_deployable"
     and parent_id("medical_crate_deployable_marker_color") == "show_medical_crate_deployable",
     "the Stimm Supply and the Medical Crate do not have a colour each")
+
+-- How an improved Ammo Crate or Medical Crate is marked closes the deployed items, after the Stimm
+-- Supply: one dropdown that shows the upgrade icon and the improved colour by default, with the two
+-- improved colours, on which crates, and whether deployed Medical Crates are estimated under it. The
+-- colours show only in its colour modes; they are colour kinds alone, without a highlight colour, so
+-- a nearby highlight keeps the colour of its item.
+do
+    local function joined(list, field)
+        local values = {}
+
+        for i = 1, #(list or {}) do
+            values[i] = tostring(list[i][field])
+        end
+
+        return table.concat(values, ",")
+    end
+
+    local function shown_widgets(value)
+        local show_widgets = (option_of("improved_deployables_look", value) or {}).show_widgets
+
+        return show_widgets and table.concat(show_widgets, ",") or "nil"
+    end
+
+    local deployables = (widget_by_id.deployables_group or {}).sub_widgets or {}
+    local look = widget_by_id.improved_deployables_look or {}
+    local show_on = widget_by_id.improved_deployables_show_on or {}
+    local estimate = widget_by_id.improved_deployables_estimate or {}
+    local LOOK_COLORS = {
+        { "improved_ammo_crate_marker_color", { 255, 255, 240, 150 }, "improved_ammo_crate_color_title" },
+        { "improved_medical_crate_marker_color", { 255, 160, 255, 140 }, "improved_medical_crate_color_title" },
+    }
+
+    check(widget_by_id.improved_deployables_group == nil, "the improved deployables are still a group of their own")
+    check(parent_id("improved_deployables_look") == "deployables_group"
+        and deployables[#deployables] == widget_by_id.improved_deployables_look
+        and (deployables[#deployables - 1] or {}).setting_id == "show_stimm_supply_deployable",
+        "the improved crates are not the last deployed item setting, after the Stimm Supply")
+    check(look.type == "dropdown" and look.default_value == "icon_and_color",
+        "the improved crates are not a dropdown that shows the upgrade icon and the improved colour by default")
+    check(joined(look.sub_widgets, "setting_id") == LOOK_COLORS[1][1] .. "," .. LOOK_COLORS[2][1]
+        .. ",improved_deployables_show_on,improved_deployables_estimate"
+        and joined(look.sub_widgets, "type") == "color,color,dropdown,checkbox",
+        "the improved crates do not hold their two colours, the Show on dropdown and the estimate checkbox")
+    check(show_on.default_value == "all" and estimate.default_value == true,
+        "the improved crates are not marked on every crate, with estimates, by default")
+    check(look.tooltip == "improved_deployables_look_tooltip" and show_on.tooltip == "improved_deployables_show_on_tooltip"
+        and estimate.tooltip == "improved_deployables_estimate_tooltip",
+        "an improved deployables setting has no tooltip of its own")
+    check(show_on.sub_widgets == nil and estimate.sub_widgets == nil,
+        "the Show on dropdown or the estimate checkbox holds settings of its own")
+    check(joined(look.options, "value") == "off,icon,color,icon_and_color"
+        and joined(look.options, "text") == "radar_outline_off,improved_deployables_look_icon,"
+            .. "improved_deployables_look_color,improved_deployables_look_icon_and_color",
+        "the improved crates do not offer Off, Upgrade icon, Marker color and both")
+    check(joined(show_on.options, "value") == "all,collectible,deployed"
+        and joined(show_on.options, "text") == "improved_deployables_show_on_all,"
+            .. "improved_deployables_show_on_collectible,improved_deployables_show_on_deployed",
+        "Show on does not offer every crate, collectible crates and deployed crates")
+    check(joined(look.options, "icon") == "nil,nil,nil,nil" and joined(show_on.options, "icon") == "nil,nil,nil",
+        "an improved deployables option carries an icon")
+
+    for _, expected in ipairs(LOOK_COLORS) do
+        local color_id = expected[1]
+        local color = widget_by_id[color_id] or {}
+
+        check(color.type == "color" and same_color(color.default_value, expected[2]) and color.localize == false
+            and color.title == expected[3] and color.tooltip == "improved_deployable_color_slider_tooltip",
+            color_id .. " is not a colour of " .. color_text(expected[2]) .. " with its own title and tooltip")
+        check(not shows("improved_deployables_look", "icon", color_id)
+            and shows("improved_deployables_look", "color", color_id)
+            and shows("improved_deployables_look", "icon_and_color", color_id),
+            color_id .. " is not shown in the improved crates' colour modes alone")
+    end
+
+    check(shown_widgets("off") == "nil" and shown_widgets("icon") == "3,4" and shown_widgets("color") == "1,2,3,4"
+        and shown_widgets("icon_and_color") == "1,2,3,4",
+        "the improved crates do not hide everything while off, and the colours alone with the upgrade icon only")
+    check(ColorSettings.marker_highlight_prefix_by_kind.improved_ammo_crate == nil
+        and ColorSettings.marker_highlight_prefix_by_kind.improved_medical_crate == nil
+        and widget_by_id.improved_ammo_crate_highlight_color == nil
+        and widget_by_id.improved_medical_crate_highlight_color == nil,
+        "an improved crate has a highlight colour of its own")
+end
 
 for _, kind in ipairs({ "saferoute_safe", "saferoute_wrong" }) do
     local setting_id = "show_" .. kind

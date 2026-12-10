@@ -99,7 +99,8 @@ end
 -- A checkbox or dropdown anchor owns the colour widget as a sub widget, so it is hidden while
 -- the anchor is off; any other anchor, or a descriptor with `shared`, gets it as the next sibling.
 -- ?string: anchor setting id the colour widget belongs to; nothing is added when nil
--- tab: descriptor colour widget descriptor (`prefix`, `default`, `title_prefix`, `tooltip`, labels, `shared`)
+-- tab: descriptor colour widget descriptor (`prefix`, `default`, `title_prefix`, `tooltip`, labels, `shared`,
+--   `show_in_mode`)
 local function _add_anchor(anchor, descriptor)
     if not anchor then
         return
@@ -125,7 +126,9 @@ end
 -- (`supports_highlight`, named `<kind>_highlight` by default). `aliases` resolve to the
 -- same marker and highlight prefixes. Each registered colour gets its colour widget under
 -- `anchor`, the fill colour under `fill_anchor` when given; `shared` marks colours that other
--- settings' markers use too, so they stay visible while the anchor is off.
+-- settings' markers use too, so they stay visible while the anchor is off. Under a dropdown
+-- anchor, `show_in_mode` (one option value or a list of them) shows the marker colour only in
+-- those modes.
 -- tab: descriptor marker colour descriptor
 local function _add_marker(descriptor)
     local kind = descriptor.kind
@@ -157,6 +160,7 @@ local function _add_marker(descriptor)
         label_prefix = descriptor.label_prefix,
         label_suffix = descriptor.label_suffix,
         shared = shared,
+        show_in_mode = descriptor.show_in_mode,
     })
 
     if descriptor.background_prefix then
@@ -1020,6 +1024,32 @@ _add_marker({
     anchor = "show_stimm_supply_deployable",
     default = _color(255, 160, 80, 220),
     supports_highlight = true,
+})
+-- Crates that Field Improvisation improves keep their kind's icon and settings, and take these
+-- colours only while the improved crates option, under Deployed Items, shows the marker colour.
+-- Registered as colour kinds only, under that dropdown and shown in its two colour modes; no marker is ever
+-- tracked under these names and they register no highlight colour, so a nearby highlight keeps
+-- the colour of the crate's own kind. Brighter than the crates' own colours, so the colour modes
+-- show a difference before they are edited.
+_add_marker({
+    kind = "improved_ammo_crate",
+    anchor = "improved_deployables_look",
+    default = _color(255, 255, 240, 150),
+    label_prefix = "improved_ammo_crate_color_title",
+    label_suffix = "",
+    label_role = "improved_state",
+    tooltip = "improved_deployable_color_slider_tooltip",
+    show_in_mode = { "color", "icon_and_color" },
+})
+_add_marker({
+    kind = "improved_medical_crate",
+    anchor = "improved_deployables_look",
+    default = _color(255, 160, 255, 140),
+    label_prefix = "improved_medical_crate_color_title",
+    label_suffix = "",
+    label_role = "improved_state",
+    tooltip = "improved_deployable_color_slider_tooltip",
+    show_in_mode = { "color", "icon_and_color" },
 })
 
 _add_marker({

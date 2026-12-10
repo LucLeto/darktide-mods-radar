@@ -14,8 +14,8 @@
 -- `_kind_enabled`, the range predicates and distance helpers, and most of the radar `mod`
 -- API. Relies on the registries from `Radar_enemy_definitions.lua`, the runtime helpers,
 -- and at call time on the feature modules installed after it (players, pickups, mission
--- objectives, expeditions, events, Pox Gas, liquid areas, hazard patches, hazard zones and
--- electric floors), whose scans and resets it drives.
+-- objectives, expeditions, events, Pox Gas, liquid areas, hazard patches, hazard zones,
+-- electric floors and improved deployables), whose scans and resets it drives.
 -- module: Radar_tracking
 -- author: LucLeto
 return function(env)
@@ -2868,6 +2868,7 @@ return function(env)
         _prune_units(droppable_scan_due)
 
         mod._radar_targets = _collect_radar_targets()
+        _scan_improved_deployables(mod._radar_targets, droppable_scan_due)
         mod._screen_highlight_targets = _collect_screen_highlight_targets()
         _sync_highlight_outlines()
         mod._radar_snapshot = _write_radar_snapshot()
@@ -2930,6 +2931,7 @@ return function(env)
         _reset_hazard_patch_state()
         _reset_hazard_zone_state()
         _reset_electric_floor_state()
+        _reset_improved_deployable_state()
         _reset_highlight_outlines()
         mod._overview_mode_active = false
         mod._overview_zoom_range = _normalize_overview_zoom_range(mod:get("overview_zoom_range"))

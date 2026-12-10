@@ -6,6 +6,11 @@
 -- draws exactly what a fresh widget draws, and a layer the target does not show is left untouched.
 -- An emblem's fill is centred on its icon as the icon is drawn, by its ratio, one layer below it and
 -- above threat layers lowered by a render layer, and takes the share of its opacity the icon is drawn with.
+-- An overlay beside the icon sits a gap left of it, centred on its row, in the marker colour unless it has
+-- one of its own; the gap is a tenth of the icon, at least a pixel, or the visual's own share of the icon,
+-- which has no minimum and below zero lays the overlay over the icon's box. `_target_visual` gives a crate
+-- that Field Improvisation improves the upgrade icon beside it and its improved colour, as the mod says, and
+-- leaves every other crate as before.
 
 local HUD_PATH = "Radar/scripts/mods/Radar/ui/Radar_hud_element.lua"
 local UI_SCALE = 4 / 3
@@ -21,6 +26,21 @@ local ARROW_CENTRE_RATIO = 0.885
 local ARROW_MIN_SIZE = 6
 local LAYERS = { "radius_icon", "flash_icon", "marked_ring", "plate_icon", "ring_icon", "fill_icon", "icon",
     "glyph_icon", "overlay_icon", "title_icon", "arrow_icon" }
+local UPGRADE_ICON = "content/ui/materials/icons/crafting/upgrade_item"
+local IMPROVED_KINDS = { "pocketable_ammo_crate", "pocketable_medical_crate", "pickup_ammo_cache_deployable",
+    "medical_crate_deployable" }
+local STIMM_KIND = "broker_stimm_field_crate_deployable"
+local IMPROVED_COLOR_KIND_BY_KIND = {
+    pocketable_ammo_crate = "improved_ammo_crate",
+    pickup_ammo_cache_deployable = "improved_ammo_crate",
+    pocketable_medical_crate = "improved_medical_crate",
+    medical_crate_deployable = "improved_medical_crate",
+}
+local OVERLAY_GAP_RATIO_BY_KIND = {
+    pickup_ammo_cache_deployable = -0.22,
+    medical_crate_deployable = -0.05,
+}
+local IMPROVED_STATIC_FIELDS = { "improved_icon", "overlay_anchor", "overlay_base_size", "overlay_gap_ratio" }
 
 local function assert_equal(expected, actual, message)
     if expected ~= actual then
@@ -261,8 +281,13 @@ local function new_harness()
         ui_scenegraph = { screen = { world_position = { 3, 5, 7 } } },
     }
 
+    harness.mod = mod
+    harness.env = env
     harness.apply = named_upvalue(draw_internal, "_apply_marker_widget")
     harness.new_widget = named_upvalue(widgets.ensure_marker_widgets, "_create_marker_widget")
+    harness.target_visual = named_upvalue(draw_internal, "_target_visual")
+    harness.build_draw_cache = named_upvalue(draw_internal, "_build_draw_cache")
+    harness.presentations = named_upvalue(harness.target_visual, "PRESENTATIONS")
 
     --- Draws a widget and returns what was drawn, one line per bitmap or pass.
     function harness.draw(widget)
@@ -311,7 +336,8 @@ end
 --- The colour each layer is drawn in, by the marker's own rules.
 -- A target that fades with its height difference keeps that share of every layer's opacity,
 -- rounded to a whole alpha, after a mastiff pin has taken the fill. An emblem's fill takes the share of
--- its opacity the icon is drawn with.
+-- its opacity the icon is drawn with. An overlay beside the icon without a colour of its own takes the
+-- marker colour; every other overlay without one stays white.
 local function expected_colors(visual, target)
     local pinned = target ~= nil and target.disabled_by_mastiff == true
     local elevation_alpha = target ~= nil and target.elevation_alpha or nil
@@ -345,7 +371,7 @@ local function expected_colors(visual, target)
         ring = scaled(visual.ring_color or WHITE),
         flash = scaled(visual.flash_color or WHITE),
         fill = fill,
-        overlay = faded(visual.overlay_color or WHITE),
+        overlay = faded(visual.overlay_color or (visual.overlay_anchor == "center_left" and visual.color) or WHITE),
         title = scaled(visual.color or WHITE),
         radius = scaled(visual.radius_color or visual.color or WHITE),
         G = scaled(visual.color or WHITE),
@@ -953,6 +979,219 @@ test("an emblem's fill is centred on its icon as drawn, by its ratio, one layer 
         "the fill is not above the threat backplate")
 end)
 
+--- The size of an overlay drawn by its ratio to the marker's base size, at least 4 pixels, moved to
+-- the nearer size of the icon's parity unless it sits on the bottom right corner.
+local function expected_overlay_size(icon_size, overlay_base_size, background_base_size, keeps_parity)
+    local exact = icon_size * (overlay_base_size / background_base_size)
+    local size = math.max(4, math.floor(exact + 0.5))
+
+    if keeps_parity and (size - icon_size) % 2 ~= 0 then
+        if exact > size or size <= 4 then
+            size = size + 1
+        else
+            size = size - 1
+        end
+    end
+
+    return size
+end
+
+--- The gap between an icon and an overlay beside it, a tenth of the icon, at least a pixel.
+local function side_gap(icon_size)
+    return math.max(1, math.floor(icon_size * 0.1 + 0.5))
+end
+
+--- The gap a visual's own `overlay_gap_ratio` keeps between an icon and an overlay beside it, that share
+-- of the icon rounded to a whole pixel, without a minimum; below zero the overlay lies over the icon's box.
+local function own_side_gap(icon_size, gap_ratio)
+    return math.floor(icon_size * gap_ratio + 0.5)
+end
+
+--- A crate's visual with the upgrade icon beside it, at a gap ratio of its own when given one.
+local function upgrade_visual(overlay_base_size, size, gap_ratio)
+    return {
+        icon = "icon",
+        color = { 255, 61, 62, 63 },
+        overlay_icon = "upgrade",
+        overlay_anchor = "center_left",
+        overlay_base_size = overlay_base_size,
+        overlay_gap_ratio = gap_ratio,
+        size = size,
+    }
+end
+
+test("an overlay beside the icon sits a gap left of it, centred on its row, in the marker colour", function()
+    local harness = new_harness()
+
+    for _, base in ipairs({ { overlay = 10, background = 18 }, { overlay = 8, background = 14 } }) do
+        for _, through_background in ipairs({ false, true }) do
+            for icon_size = 1, 48 do
+                local label = base.overlay .. " over " .. base.background .. (through_background and
+                    " as background base size" or "") .. ", size " .. icon_size
+                local widget = harness.new_widget(1)
+                local visual = upgrade_visual(base.overlay, base.background)
+
+                if through_background then
+                    visual.background_base_size = base.background
+                    visual.size = 30
+                end
+
+                local shared_visual = clone(visual)
+
+                apply(harness, widget, { visual = visual, target = { kind = ITEM_KIND, elevation_alpha = 0.675 },
+                    icon_size = icon_size })
+
+                local icon_style = widget.style.icon
+                local overlay_style = widget.style.overlay_icon
+                local overlay_size = expected_overlay_size(icon_size, base.overlay, base.background, true)
+
+                assert_equal(overlay_size, overlay_style.size[1], label .. " overlay width")
+                assert_equal(overlay_size, overlay_style.size[2], label .. " overlay height")
+                assert_equal(0, (icon_size - overlay_size) % 2, label .. " overlay parity")
+                assert_equal(100 - side_gap(icon_size) - overlay_size, overlay_style.offset[1], label .. " left edge")
+                assert_equal(200 + (icon_size - overlay_size) / 2, overlay_style.offset[2], label .. " top edge")
+                assert_equal(icon_style.offset[3] + 1, overlay_style.offset[3], label .. " layer")
+                assert_equal("172,61,62,63", color_text(overlay_style.color), label .. " colour")
+                assert_equal("upgrade", widget.content.overlay_icon, label .. " overlay")
+                assert_equal(true, same_values(shared_visual, visual), label .. " the visual was changed")
+
+                local records = harness.draw(widget)
+
+                assert_equal("172,61,62,63", drawn_color(records, "upgrade"), label .. " drawn colour")
+                assert_equal("172,61,62,63", drawn_color(records, "icon"), label .. " icon colour")
+            end
+        end
+    end
+
+    -- An overlay colour of its own wins, a marker without a colour leaves it white, and a target at the
+    -- player's height draws it at full opacity.
+    local widget = harness.new_widget(1)
+    local visual = upgrade_visual(10, 18)
+
+    visual.overlay_color = { 200, 81, 82, 83 }
+    apply(harness, widget, { visual = visual, target = { kind = ITEM_KIND, elevation_alpha = 0.675 },
+        icon_size = 18 })
+    assert_equal("135,81,82,83", drawn_color(harness.draw(widget), "upgrade"), "an overlay colour of its own")
+
+    visual.overlay_color = nil
+    visual.color = nil
+    apply(harness, widget, { visual = visual, target = { kind = ITEM_KIND, elevation_alpha = 0.675 },
+        icon_size = 18 })
+    assert_equal("172,255,255,255", drawn_color(harness.draw(widget), "upgrade"), "a marker without a colour")
+
+    apply(harness, widget, { visual = upgrade_visual(10, 18), target = { kind = ITEM_KIND }, icon_size = 18 })
+    assert_equal("255,61,62,63", drawn_color(harness.draw(widget), "upgrade"), "a target at the player's height")
+end)
+
+test("an overlay's own gap ratio keeps that share of the icon from it, with no minimum, over the icon below zero",
+    function()
+        local harness = new_harness()
+        local over_icon, touching = 0, 0
+
+        for _, gap_ratio in ipairs({ 0, -0.05, -0.22 }) do
+            for icon_size = 1, 48 do
+                local label = "ratio " .. gap_ratio .. ", size " .. icon_size
+                local widget = harness.new_widget(1)
+                local plain = harness.new_widget(1)
+                local visual = upgrade_visual(10, 18, gap_ratio)
+                local shared_visual = clone(visual)
+
+                apply(harness, widget, { visual = visual, target = { kind = ITEM_KIND, elevation_alpha = 0.675 },
+                    icon_size = icon_size })
+                apply(harness, plain, { visual = upgrade_visual(10, 18),
+                    target = { kind = ITEM_KIND, elevation_alpha = 0.675 }, icon_size = icon_size })
+
+                local icon_left = widget.style.icon.offset[1]
+                local overlay_style = widget.style.overlay_icon
+                local plain_style = plain.style.overlay_icon
+                local overlay_size = expected_overlay_size(icon_size, 10, 18, true)
+                local gap = own_side_gap(icon_size, gap_ratio)
+                local right = overlay_style.offset[1] + overlay_style.size[1]
+
+                assert_equal(overlay_size, overlay_style.size[1], label .. " overlay width")
+                assert_equal(overlay_size, overlay_style.size[2], label .. " overlay height")
+                assert_equal(100 - gap - overlay_size, overlay_style.offset[1], label .. " left edge")
+                assert_equal(200 + (icon_size - overlay_size) / 2, overlay_style.offset[2], label .. " top edge")
+                assert_equal(widget.style.icon.offset[3] + 1, overlay_style.offset[3], label .. " layer")
+                assert_equal(true, same_values(shared_visual, visual), label .. " the visual was changed")
+                assert_equal("172,61,62,63", drawn_color(harness.draw(widget), "upgrade"), label .. " drawn colour")
+
+                -- Without a ratio of its own the same overlay keeps a tenth of the icon, at least a pixel; the
+                -- ratio moves its left edge only.
+                assert_equal(100 - side_gap(icon_size) - overlay_size, plain_style.offset[1],
+                    label .. " left edge without a ratio of its own")
+                assert_equal(overlay_style.offset[2], plain_style.offset[2], label .. " top edge without a ratio")
+                assert_equal(overlay_style.offset[3], plain_style.offset[3], label .. " layer without a ratio")
+                assert_equal(overlay_size, plain_style.size[1], label .. " overlay size without a ratio")
+
+                if gap < 0 then
+                    over_icon = over_icon + 1
+
+                    assert_equal(true, right > icon_left, label .. " the overlay is not over the icon's box")
+                elseif gap == 0 then
+                    touching = touching + 1
+
+                    assert_equal(icon_left, right, label .. " the overlay does not touch the icon's box")
+                    assert_equal(true, plain_style.offset[1] + overlay_size < icon_left,
+                        label .. " the overlay without a ratio touches the icon's box")
+                end
+            end
+        end
+
+        assert_equal(true, over_icon > 40, "too few overlays lay over the icon's box: " .. over_icon)
+        assert_equal(true, touching > 48, "too few overlays touched the icon's box: " .. touching)
+
+        -- Halves round up, so a 10 px icon at -0.05 touches its overlay and a 30 px one has it a pixel over its box.
+        for _, pinned in ipairs({ { 10, -0.05, 0 }, { 30, -0.05, -1 }, { 31, -0.05, -2 }, { 2, -0.22, 0 },
+            { 18, -0.22, -4 }, { 24, -0.22, -5 } }) do
+            local label = "ratio " .. pinned[2] .. ", size " .. pinned[1]
+            local widget = harness.new_widget(1)
+
+            apply(harness, widget, { visual = upgrade_visual(10, 18, pinned[2]), target = { kind = ITEM_KIND },
+                icon_size = pinned[1] })
+
+            local overlay_style = widget.style.overlay_icon
+
+            assert_equal(pinned[3], 100 - overlay_style.offset[1] - overlay_style.size[1], label .. " gap")
+        end
+    end)
+
+test("a bottom right or centred overlay keeps its place and stays white without a colour of its own", function()
+    local harness = new_harness()
+
+    for _, icon_size in ipairs({ 6, 9, 13, 18, 24, 31, 48 }) do
+        for _, anchor in ipairs({ "bottom_right", false }) do
+            local label = (anchor or "centred") .. ", size " .. icon_size
+            local widget = harness.new_widget(1)
+            local visual = upgrade_visual(10, 18)
+
+            visual.overlay_anchor = anchor or nil
+            apply(harness, widget, { visual = visual, target = { kind = ITEM_KIND, elevation_alpha = 0.675 },
+                icon_size = icon_size })
+
+            local overlay_style = widget.style.overlay_icon
+            local overlay_size = expected_overlay_size(icon_size, 10, 18, not anchor)
+            local x, y, z
+
+            if anchor then
+                local overlap = math.floor(overlay_size * 0.5 + 1) + 2
+
+                x, y, z = 100 + icon_size - overlap, 200 + icon_size - overlap, 13
+            else
+                local half = math.floor(icon_size * 0.5) - math.floor(overlay_size * 0.5)
+
+                x, y, z = 100 + half, 200 + half, 11
+            end
+
+            assert_equal(overlay_size, overlay_style.size[1], label .. " overlay size")
+            assert_equal(x, overlay_style.offset[1], label .. " left edge")
+            assert_equal(y, overlay_style.offset[2], label .. " top edge")
+            assert_equal(z, overlay_style.offset[3], label .. " layer")
+            assert_equal("172,255,255,255", drawn_color(harness.draw(widget), "upgrade"), label .. " colour")
+        end
+    end
+end)
+
 test("a widget handed from target to target draws what a fresh widget draws", function()
     local harness = new_harness()
     local reused = harness.new_widget(1)
@@ -978,6 +1217,7 @@ test("a widget handed from target to target draws what a fresh widget draws", fu
 
     local kinds = { ENEMY_KIND, BOSS_KIND, ITEM_KIND, false }
     local verticals = { "up", "down", false, false }
+    local left_overlays, own_gaps = 0, 0
 
     for i = 1, 600 do
         local kind = kinds[random_int(1, #kinds)]
@@ -1004,7 +1244,8 @@ test("a widget handed from target to target draws what a fresh widget draws", fu
             overlay_base_size = chance(0.4) and random_int(4, 30) or nil,
             background_base_size = chance(0.5) and random_int(10, 40) or nil,
             overlay_size = chance(0.2) and random_int(4, 30) or nil,
-            overlay_anchor = chance(0.3) and "bottom_right" or nil,
+            overlay_anchor = chance(0.3) and "bottom_right" or (chance(0.3) and "center_left" or nil),
+            overlay_gap_ratio = chance(0.4) and random_int(-30, 20) / 100 or nil,
             title_icon = chance(0.3) and "title" or nil,
             radius_icon = chance(0.3) and "radius" or nil,
             radius_color = chance(0.5) and random_color() or nil,
@@ -1045,6 +1286,25 @@ test("a widget handed from target to target draws what a fresh widget draws", fu
         end
 
         local colors = expected_colors(visual, case.target)
+
+        -- An overlay beside the icon sits its gap left of the icon as placed, before an icon scale insets it,
+        -- centred on its row.
+        if visual.overlay_anchor == "center_left" and drawn_color(reused_records, "overlay") ~= nil then
+            local overlay_style = reused.style.overlay_icon
+            local overlay_size = overlay_style.size[1]
+            local gap_ratio = visual.overlay_gap_ratio
+            local gap = gap_ratio and own_side_gap(case.icon_size, gap_ratio) or side_gap(case.icon_size)
+
+            left_overlays = left_overlays + 1
+            own_gaps = own_gaps + (gap_ratio and 1 or 0)
+
+            assert_equal(0, (case.icon_size - overlay_size) % 2, "case " .. i .. " overlay parity")
+            assert_equal(math.floor(case.x + 0.5) - gap - overlay_size, overlay_style.offset[1],
+                "case " .. i .. " overlay left edge")
+            assert_equal(math.floor(case.y + 0.5) + (case.icon_size - overlay_size) / 2, overlay_style.offset[2],
+                "case " .. i .. " overlay top edge")
+        end
+
         local drawn_icon = drawn_color(reused_records, "icon")
 
         if drawn_icon ~= nil and tonumber(drawn_icon:match("^(%d+)")) == 0 then
@@ -1058,6 +1318,340 @@ test("a widget handed from target to target draws what a fresh widget draws", fu
                 assert_equal(color_text(color), drawn, "case " .. i .. " " .. material .. " colour")
             end
         end
+    end
+
+    assert_equal(true, own_gaps > 0, "no case drew an overlay beside the icon at a gap ratio of its own")
+    assert_equal(true, left_overlays > own_gaps, "no case drew an overlay beside the icon at the default gap")
+end)
+
+--- A harness whose mod says per unit whether a crate is improved, gives every crate kind and both
+-- improved colour kinds a marker colour of their own, and records which kinds the HUD asked about.
+-- A unit's look is `icon` and `color` flags; a unit without one is not improved.
+local function new_crate_harness()
+    local harness = new_harness()
+    local mod = harness.mod
+    local marker_colors = {
+        pocketable_ammo_crate = { 255, 101, 102, 103 },
+        pocketable_medical_crate = { 255, 111, 112, 113 },
+        pickup_ammo_cache_deployable = { 255, 121, 122, 123 },
+        medical_crate_deployable = { 255, 131, 132, 133 },
+        [STIMM_KIND] = { 255, 141, 142, 143 },
+        improved_ammo_crate = { 255, 251, 241, 151 },
+        improved_medical_crate = { 255, 161, 251, 141 },
+    }
+    local looks = {}
+    local calls = { look = {}, look_unit = {}, color = {}, color_kind = {} }
+
+    function mod:get_marker_color(kind, fallback)
+        calls.color[#calls.color + 1] = kind
+
+        return marker_colors[kind] or fallback
+    end
+
+    function mod:get_marker_color_kind(kind)
+        calls.color_kind[#calls.color_kind + 1] = kind
+
+        return kind
+    end
+
+    function mod:get_improved_deployable_look(kind, unit)
+        local look = looks[unit]
+
+        calls.look[#calls.look + 1] = kind
+        calls.look_unit[#calls.look_unit + 1] = unit
+
+        if look == nil then
+            return false, nil
+        end
+
+        return look.icon == true, look.color and marker_colors[IMPROVED_COLOR_KIND_BY_KIND[kind]] or nil
+    end
+
+    harness.marker_colors = marker_colors
+    harness.looks = looks
+    harness.calls = calls
+    harness.draw_cache = harness.build_draw_cache(1)
+
+    return harness
+end
+
+local function crate_target(kind, unit, distance_sq_3d)
+    return { kind = kind, unit = unit, meta = {}, distance_sq_3d = distance_sq_3d or 400 }
+end
+
+--- Draws a visual on a fresh widget as a crate at its height fade, and returns the records and the widget.
+local function draw_crate(harness, visual, kind)
+    local widget = harness.new_widget(1)
+
+    apply(harness, widget, { visual = visual, target = { kind = kind, elevation_alpha = 0.675, vertical_state = "up" },
+        icon_size = 24, radius_icon_size = visual.radius_icon and 90 or nil })
+
+    return harness.draw(widget), widget
+end
+
+--- A colour with the height fade of `draw_crate` applied to its alpha.
+local function faded_text(color)
+    return table.concat({ math.floor(color[1] * 0.675 + 0.5), color[2], color[3], color[4] }, ",")
+end
+
+test("an improved crate takes the upgrade icon beside it, and its improved colour in the colour modes", function()
+    local harness = new_crate_harness()
+    local marker_colors = harness.marker_colors
+    local shared_colors = clone(marker_colors)
+
+    for _, kind in ipairs(IMPROVED_KINDS) do
+        local improved_color = marker_colors[IMPROVED_COLOR_KIND_BY_KIND[kind]]
+        local plain_color = marker_colors[kind]
+
+        for _, look in ipairs({ { icon = true }, { icon = true, color = true }, { color = true }, false }) do
+            local label = kind .. (look and ((look.icon and " icon" or "") .. (look.color and " colour" or ""))
+                or " plain")
+            local unit = {}
+
+            harness.looks[unit] = look or nil
+
+            local visual = harness.target_visual(crate_target(kind, unit), harness.draw_cache)
+            local color = look and look.color and improved_color or plain_color
+
+            assert_equal(look and look.icon and UPGRADE_ICON or nil, visual.overlay_icon, label .. " overlay")
+            assert_equal("center_left", visual.overlay_anchor, label .. " overlay anchor")
+            assert_equal(OVERLAY_GAP_RATIO_BY_KIND[kind], visual.overlay_gap_ratio, label .. " overlay gap ratio")
+            assert_equal(nil, visual.overlay_color, label .. " overlay colour of its own")
+            assert_equal(color_text(color), color_text(visual.color), label .. " marker colour")
+
+            local records, widget = draw_crate(harness, visual, kind)
+            local shows_icon = look and look.icon or false
+
+            assert_equal(faded_text(color), drawn_color(records, visual.icon), label .. " icon colour")
+            assert_equal(shows_icon and faded_text(color) or nil, drawn_color(records, UPGRADE_ICON),
+                label .. " upgrade icon colour")
+
+            -- Beside a 24 px icon the upgrade icon is 14 px, by its base size to the icon's (10 of 18 for a
+            -- deployed crate, 8 of 14 for a collectible one), centred on its row. A collectible crate keeps a
+            -- tenth of the icon from it; a deployed crate's own gap ratio lays it over its icon's wider
+            -- transparent margin, the deployed Medical Crate's in its ring too.
+            if shows_icon then
+                local overlay_style = widget.style.overlay_icon
+                local gap_ratio = OVERLAY_GAP_RATIO_BY_KIND[kind]
+                local gap = gap_ratio and own_side_gap(24, gap_ratio) or side_gap(24)
+
+                assert_equal((100 - gap - 14) .. ",205,11 size 14,14", table.concat(overlay_style.offset, ",") ..
+                    " size " .. table.concat(overlay_style.size, ","), label .. " upgrade icon box")
+                assert_equal(gap_ratio ~= nil, overlay_style.offset[1] + overlay_style.size[1]
+                    > widget.style.icon.offset[1], label .. " upgrade icon over the icon's box")
+            end
+        end
+    end
+
+    -- A deployed Medical Crate keeps the upgrade icon beside its icon in a ring of any size, or without one,
+    -- and draws nothing but its ring, its icon and the upgrade icon.
+    local medical_unit = {}
+
+    harness.looks[medical_unit] = { icon = true }
+
+    local medical_visual = harness.target_visual(crate_target("medical_crate_deployable", medical_unit),
+        harness.draw_cache)
+    local medical_gap = own_side_gap(18, OVERLAY_GAP_RATIO_BY_KIND.medical_crate_deployable)
+
+    for _, ring_size in ipairs({ false, 1, 8, 16, 24, 33.5, 48, 90, 160 }) do
+        local label = "a deployed Medical Crate " ..
+            (ring_size and "in a " .. ring_size .. " px ring" or "without a ring")
+        local widget = harness.new_widget(1)
+
+        apply(harness, widget, { visual = medical_visual, target = { kind = "medical_crate_deployable" },
+            icon_size = 18, radius_icon_size = ring_size or nil })
+
+        local overlay_style = widget.style.overlay_icon
+        local records = harness.draw(widget)
+        local drawn = {}
+
+        for i = 1, #records do
+            drawn[i] = records[i]:match("^%S+ (%S+)")
+        end
+
+        assert_equal((ring_size and medical_visual.radius_icon .. " " or "") .. medical_visual.icon .. " " ..
+            UPGRADE_ICON, table.concat(drawn, " "), label .. " draws")
+        assert_equal(color_text(harness.marker_colors.medical_crate_deployable),
+            drawn_color(records, UPGRADE_ICON), label .. " upgrade icon colour")
+        assert_equal((100 - medical_gap - 10) .. ",204,11 size 10,10", table.concat(overlay_style.offset, ",") ..
+            " size " .. table.concat(overlay_style.size, ","), label .. " upgrade icon box")
+    end
+
+    assert_equal(true, same_values(shared_colors, marker_colors), "the shared marker colours were changed")
+
+    for i = 1, #harness.calls.color_kind do
+        assert_equal(nil, harness.calls.color_kind[i]:match("^improved_"), "a colour kind was looked up as improved")
+    end
+
+    for i = 1, #harness.calls.color do
+        assert_equal(nil, harness.calls.color[i]:match("^improved_"), "the HUD looked up an improved colour")
+    end
+end)
+
+test("after an improved crate a plain crate of its kind draws as it did before the improvement", function()
+    local harness = new_crate_harness()
+
+    for _, kind in ipairs(IMPROVED_KINDS) do
+        local improved, plain = {}, {}
+
+        harness.looks[improved] = { icon = true, color = true }
+        harness.target_visual(crate_target(kind, improved), harness.draw_cache)
+
+        local visual = harness.target_visual(crate_target(kind, plain), harness.draw_cache)
+        local before = clone(visual)
+
+        for i = 1, #IMPROVED_STATIC_FIELDS do
+            before[IMPROVED_STATIC_FIELDS[i]] = nil
+        end
+
+        assert_equal(nil, visual.overlay_icon, kind .. " kept the upgrade icon")
+        assert_equal(color_text(harness.marker_colors[kind]), color_text(visual.color),
+            kind .. " kept the improved colour")
+
+        local records = draw_crate(harness, visual, kind)
+        local before_records = draw_crate(harness, before, kind)
+
+        assert_equal(#before_records, #records, kind .. " draw count")
+
+        for i = 1, #before_records do
+            assert_equal(before_records[i], records[i], kind .. " draw " .. i)
+        end
+    end
+
+    -- With the improvement off every crate draws so, and without the mod's look too.
+    for _, without_look in ipairs({ false, true }) do
+        local off = new_crate_harness()
+
+        if without_look then
+            off.mod.get_improved_deployable_look = nil
+        end
+
+        for _, kind in ipairs(IMPROVED_KINDS) do
+            local label = kind .. (without_look and " without the mod's look" or " with the improvement off")
+            local visual = off.target_visual(crate_target(kind, {}), off.draw_cache)
+            local before = clone(visual)
+
+            for i = 1, #IMPROVED_STATIC_FIELDS do
+                before[IMPROVED_STATIC_FIELDS[i]] = nil
+            end
+
+            assert_equal(nil, visual.overlay_icon, label .. " has the upgrade icon")
+            assert_equal(color_text(off.marker_colors[kind]), color_text(visual.color), label .. " marker colour")
+
+            local records = draw_crate(off, visual, kind)
+            local before_records = draw_crate(off, before, kind)
+
+            assert_equal(#before_records, #records, label .. " draw count")
+
+            for i = 1, #before_records do
+                assert_equal(before_records[i], records[i], label .. " draw " .. i)
+            end
+        end
+    end
+end)
+
+test("an improved crate's upgrade icon joins its charges and its distance text", function()
+    -- A deployed Ammo Crate with charges left keeps them at its top right corner.
+    local harness = new_crate_harness()
+    local kind = "pickup_ammo_cache_deployable"
+    local unit = {}
+    local draw_cache = harness.draw_cache
+
+    harness.env.ALIVE = { [unit] = true }
+    harness.looks[unit] = { icon = true, color = true }
+    draw_cache.game_session_fn = function()
+        return "session"
+    end
+    draw_cache.game_object_id_fn = function(_, object_unit)
+        return object_unit == unit and 7 or nil
+    end
+    draw_cache.game_object_field = function(session, id, field)
+        return session == "session" and id == 7 and field == "charges" and 3 or nil
+    end
+
+    local visual = harness.target_visual(crate_target(kind, unit), draw_cache)
+
+    assert_equal(true, visual ~= harness.presentations[kind], "charges were written into the shared presentation")
+    assert_equal("3", visual.value_text, "charges")
+    assert_equal("top_right", visual.value_text_anchor, "charges anchor")
+    assert_equal(UPGRADE_ICON, visual.overlay_icon, "upgrade icon beside the charges")
+    assert_equal("center_left", visual.overlay_anchor, "upgrade icon anchor beside the charges")
+    assert_equal(color_text(harness.marker_colors.improved_ammo_crate), color_text(visual.color),
+        "improved colour with charges")
+    assert_equal(nil, harness.presentations[kind].value_text, "the shared presentation took the charges")
+
+    local records = draw_crate(harness, visual, kind)
+
+    assert_equal(faded_text(harness.marker_colors.improved_ammo_crate), drawn_color(records, UPGRADE_ICON),
+        "upgrade icon drawn beside the charges")
+
+    -- With its nearby distance text as well, the distance goes under it.
+    local distance = new_crate_harness()
+
+    function distance.mod:is_nearby_highlight_distance_text_enabled_for_kind()
+        return true
+    end
+
+    distance.env.ALIVE = { [unit] = true }
+    distance.looks[unit] = { icon = true }
+    distance.draw_cache.game_session_fn = draw_cache.game_session_fn
+    distance.draw_cache.game_object_id_fn = draw_cache.game_object_id_fn
+    distance.draw_cache.game_object_field = draw_cache.game_object_field
+    visual = distance.target_visual(crate_target(kind, unit, 25), distance.draw_cache)
+
+    assert_equal("3", visual.value_text, "charges with a distance")
+    assert_equal("top_right", visual.value_text_anchor, "charges anchor with a distance")
+    assert_equal("5m", visual.secondary_value_text, "distance under the charges")
+    assert_equal("bottom_center", visual.secondary_value_text_anchor, "distance anchor under the charges")
+    assert_equal(UPGRADE_ICON, visual.overlay_icon, "upgrade icon beside charges and distance")
+
+    -- A collectible crate's nearby distance text stays under it.
+    local collectible = {}
+
+    distance.looks[collectible] = { icon = true }
+    visual = distance.target_visual(crate_target("pocketable_medical_crate", collectible, 25), distance.draw_cache)
+
+    assert_equal("5m", visual.value_text, "distance under a collectible crate")
+    assert_equal("bottom_center", visual.value_text_anchor, "distance anchor under a collectible crate")
+    assert_equal(UPGRADE_ICON, visual.overlay_icon, "upgrade icon beside the distance")
+    assert_equal("center_left", visual.overlay_anchor, "upgrade icon anchor beside the distance")
+    assert_equal(nil, distance.presentations.pocketable_medical_crate.value_text,
+        "the shared presentation took the distance")
+end)
+
+test("Stimm Supply is never asked about or marked as improved", function()
+    local harness = new_crate_harness()
+    local unit = {}
+
+    harness.looks[unit] = { icon = true, color = true }
+
+    local visual = harness.target_visual(crate_target(STIMM_KIND, unit), harness.draw_cache)
+
+    assert_equal(0, #harness.calls.look, "Stimm Supply's look was asked for")
+    assert_equal(nil, visual.overlay_icon, "Stimm Supply has an upgrade icon")
+    assert_equal(color_text(harness.marker_colors[STIMM_KIND]), color_text(visual.color), "Stimm Supply's colour")
+
+    for i = 1, #IMPROVED_STATIC_FIELDS do
+        assert_equal(nil, harness.presentations[STIMM_KIND][IMPROVED_STATIC_FIELDS[i]],
+            "Stimm Supply's presentation has " .. IMPROVED_STATIC_FIELDS[i])
+    end
+
+    local records = draw_crate(harness, visual, STIMM_KIND)
+
+    assert_equal(nil, drawn_color(records, UPGRADE_ICON), "Stimm Supply drew an upgrade icon")
+
+    -- The four crates are asked about with their own kind and unit, once each.
+    for _, kind in ipairs(IMPROVED_KINDS) do
+        local before = #harness.calls.look
+
+        harness.target_visual(crate_target(kind, unit), harness.draw_cache)
+        assert_equal(before + 1, #harness.calls.look, kind .. " was not asked about once")
+        assert_equal(kind, harness.calls.look[before + 1], kind .. " was asked about as another kind")
+        assert_equal(unit, harness.calls.look_unit[before + 1], kind .. " was asked about for another unit")
+    end
+
+    for i = 1, #harness.calls.color_kind do
+        assert_equal(nil, harness.calls.color_kind[i]:match("^improved_"), "a colour kind was looked up as improved")
     end
 end)
 

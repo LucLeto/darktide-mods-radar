@@ -12,7 +12,7 @@
 -- 3. `Radar_tracking` (category-agnostic tracking and radar target collection)
 -- 4. `Radar_players`, `Radar_pickups`, `Radar_mission_objectives`, `Radar_expeditions`,
 --    `Radar_events`, `Radar_pox_gas`, `Radar_liquid_areas`, `Radar_hazard_patches`,
---    `Radar_hazard_zones` and `Radar_electric_floors` (feature modules)
+--    `Radar_hazard_zones`, `Radar_electric_floors` and `Radar_improved_deployables` (feature modules)
 -- 5. `Radar_navmesh` (live map geometry source)
 -- 6. `compatibility/Radar_respawn_rewind` (optional Respawn Rewind marker import)
 -- 7. `compatibility/Radar_safe_route` (optional SafeRoute marker import)
@@ -73,6 +73,7 @@ _install("Radar/scripts/mods/Radar/Radar_liquid_areas", shared_env)
 _install("Radar/scripts/mods/Radar/Radar_hazard_patches", shared_env)
 _install("Radar/scripts/mods/Radar/Radar_hazard_zones", shared_env)
 _install("Radar/scripts/mods/Radar/Radar_electric_floors", shared_env)
+_install("Radar/scripts/mods/Radar/Radar_improved_deployables", shared_env)
 
 _install("Radar/scripts/mods/Radar/Radar_navmesh", shared_env)
 
