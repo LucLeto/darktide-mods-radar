@@ -439,7 +439,11 @@ local ARTWORK_MODE_ICON_PRESENTATIONS = {
 -- filled disc that the enemy backgrounds use, colours the skull from behind; at a `fill_base_size`
 -- of 29 the disc reaches past the skull and stays under the emblem's solid ring at every drawn size,
 -- which hides it while the emblem is opaque; while the marker fades, a little of the disc shows
--- through the ring around the skull.
+-- through the ring around the skull. The crates that Field Improvisation improves name the
+-- Consecrate icon as their `improved_icon`; `_target_visual` sets or clears their `overlay_icon`
+-- for every target, beside the icon by `overlay_anchor`. A deployed crate's icon art sits inside
+-- a wider transparent margin than a pickup crate's, so its `overlay_gap_ratio`, the gap as a share
+-- of its icon size, brings the upgrade icon as close to its art as on the pickups.
 local PRESENTATIONS = {
     enemy_daemonhost = {
         icon = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_heinous_rituals",
@@ -502,6 +506,10 @@ local PRESENTATIONS = {
         icon = "content/ui/materials/hud/interactions/icons/pocketable_ammo",
         color = _widget_color(255, 240, 210, 80),
         size = 18,
+        improved_icon = "content/ui/materials/icons/crafting/upgrade_item",
+        overlay_anchor = "center_left",
+        overlay_base_size = 10,
+        overlay_gap_ratio = -0.22,
     },
     medical_crate_deployable = {
         icon = "content/ui/materials/hud/interactions/icons/pocketable_medkit",
@@ -510,6 +518,10 @@ local PRESENTATIONS = {
         radius_color = MEDICAL_CRATE_RADIUS_WIDGET_COLOR,
         radius_meters = MEDICAL_CRATE_HEALING_RADIUS,
         size = 18,
+        improved_icon = "content/ui/materials/icons/crafting/upgrade_item",
+        overlay_anchor = "center_left",
+        overlay_base_size = 10,
+        overlay_gap_ratio = -0.05,
     },
     broker_stimm_field_crate_deployable = {
         icon = "content/ui/materials/icons/circumstances/havoc/havoc_mutator_stimmed_minions",
@@ -771,6 +783,9 @@ local PRESENTATIONS = {
         icon = "content/ui/materials/icons/pocketables/hud/small/party_ammo_crate",
         color = _widget_color(255, 240, 210, 80),
         size = 14,
+        improved_icon = "content/ui/materials/icons/crafting/upgrade_item",
+        overlay_anchor = "center_left",
+        overlay_base_size = 8,
     },
     pocketable_anti_rad_stimm = {
         icon = "content/ui/materials/hud/interactions/icons/time_syringe",
@@ -821,6 +836,9 @@ local PRESENTATIONS = {
         icon = "content/ui/materials/icons/pocketables/hud/small/party_medic_crate",
         color = _widget_color(255, 38, 205, 26),
         size = 14,
+        improved_icon = "content/ui/materials/icons/crafting/upgrade_item",
+        overlay_anchor = "center_left",
+        overlay_base_size = 8,
     },
     pocketable_scripture = {
         icon = "content/ui/materials/icons/pocketables/hud/small/party_scripture",
@@ -2041,8 +2059,9 @@ end
 --- Configures a pooled marker widget for one target's visual.
 -- Sets every layer's content, and the colour, position and size of each layer the target
 -- shows; the base icon or glyph, the backplate, the radius icon, the marked ring, the overlay
--- icon (centred by ratio of the base size, or anchored to the bottom right corner), the title
--- icon and the vertical arrow. A teammate's coherency layers are centred on the icon and drawn
+-- icon (centred by ratio of the base size, anchored to the bottom right corner, or beside the
+-- icon's left edge, vertically centred, in the marker colour when it has none of its own), the
+-- title icon and the vertical arrow. A teammate's coherency layers are centred on the icon and drawn
 -- below it, by the ratio of their base sizes to the icon's; the flash at the bottom, then the
 -- backplate, then the ring, which shares the brackets' layer. An enemy's threat layers are
 -- placed the same way, lowered by the visual's `decoration_layer_drop` (its render layer) so they
@@ -2339,16 +2358,24 @@ local function _apply_marker_widget(widget, visual, x, y, z, target, icon_size, 
                 end
             end
 
-            overlay_offset[1] = icon_center_x - math_floor(overlay_size * 0.5)
-            overlay_offset[2] = icon_center_y - math_floor(overlay_size * 0.5)
-            overlay_offset[3] = icon_z + 1
+            if visual and visual.overlay_anchor == "center_left" then
+                overlay_offset[1] = icon_offset[1] - RadarHudWidgets.marker_side_gap(size, visual.overlay_gap_ratio)
+                    - overlay_size
+                overlay_offset[2] = icon_center_y - math_floor(overlay_size * 0.5)
+                overlay_offset[3] = icon_z + 1
+            else
+                overlay_offset[1] = icon_center_x - math_floor(overlay_size * 0.5)
+                overlay_offset[2] = icon_center_y - math_floor(overlay_size * 0.5)
+                overlay_offset[3] = icon_z + 1
+            end
         end
 
         overlay_size_tbl[1] = overlay_size
         overlay_size_tbl[2] = overlay_size
 
         if shows_overlay then
-            local overlay_color = _copy_into_widget_color(_style_color_table(overlay_icon_style), visual.overlay_color)
+            local overlay_color = _copy_into_widget_color(_style_color_table(overlay_icon_style), visual.overlay_color,
+                visual.overlay_anchor == "center_left" and visual.color or nil)
 
             if suppress_enemy_fill then
                 overlay_color[1] = 0
@@ -3744,6 +3771,9 @@ end
 -- pickup presentation, then applies the per-target overrides. Presentations are shared
 -- tables; their colours are rewritten here for every target (for framed objective markers the
 -- frame, icon and backplate colours, for an emblem with a fill also the fill colour) before use.
+-- A crate Field Improvisation improves gets or loses its upgrade icon overlay here for every
+-- target, and its improved colour in the colour modes, as `mod:get_improved_deployable_look`
+-- says; its nearby highlight keeps its kind's colour.
 -- While the coherency annotation is on, a teammate takes the coherency look of
 -- `_coherency_marker_visual`, and an enemy with a `threat_state` (its category shows threat
 -- awareness) takes the look of `_enemy_threat_visual` over its finished visual, bosses included.
@@ -3883,6 +3913,19 @@ local function _target_visual(target, draw_cache)
 
         if display_mode ~= "artwork" then
             local marker_color = _configured_marker_color(_marker_color_kind(target_kind, meta), presentation.color)
+            local improved_icon = presentation.improved_icon
+
+            if improved_icon ~= nil then
+                local get_improved_deployable_look = mod.get_improved_deployable_look
+                local shows_improved_icon, improved_color = false, nil
+
+                if get_improved_deployable_look then
+                    shows_improved_icon, improved_color = get_improved_deployable_look(mod, target_kind, target.unit)
+                end
+
+                marker_color = improved_color or marker_color
+                presentation.overlay_icon = shows_improved_icon and improved_icon or nil
+            end
 
             if presentation.plate_icon ~= nil then
                 -- A framed marker's base layer is the frame, which is the family's

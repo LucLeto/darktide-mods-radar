@@ -3086,6 +3086,237 @@ do
     end
 end
 
+-- The improved Ammo Crates and Medical Crates are a feature module of their own: installed after the
+-- electric floors, scanned on every scan right after the radar targets are collected, cleared by the
+-- mission reset, and held to the lints above. It reads the game's keywords and its crates' own state
+-- under the game's names, hooks only the husk init of the Medical Crate unit template and drives
+-- nothing. The HUD decorates the four improvable kinds alone through the module's accessor, beside
+-- their icons, and brings the upgrade icon closer to the deployed crates' icons, whose art sits inside
+-- wider transparent margins.
+do
+    local improved_source =
+        assert(io.open("Radar/scripts/mods/Radar/Radar_improved_deployables.lua")):read("*a")
+    local color_settings_source = assert(io.open("Radar/scripts/mods/Radar/Radar_color_settings.lua")):read("*a")
+    local install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_improved_deployables", shared_env)', 1, true)
+    local floors_install_at =
+        radar_source:find('_install("Radar/scripts/mods/Radar/Radar_electric_floors", shared_env)', 1, true)
+    local IMPROVABLE_KINDS = {
+        "pocketable_ammo_crate",
+        "pocketable_medical_crate",
+        "pickup_ammo_cache_deployable",
+        "medical_crate_deployable",
+    }
+    local UPGRADE_ICON = "content/ui/materials/icons/crafting/upgrade_item"
+    local locals = 0
+
+    for _ in improved_source:gmatch(LF .. "    local [_%a]") do
+        locals = locals + 1
+    end
+
+    check(locals < 200, "Radar_improved_deployables.lua declares " .. locals .. " top level locals; LuaJIT allows 200")
+    check_declared_aliases(improved_source, "Radar_improved_deployables.lua")
+    check_local_use_before_declaration(improved_source, "Radar_improved_deployables.lua")
+
+    check(install_at ~= nil and floors_install_at ~= nil and navmesh_install_at ~= nil
+        and floors_install_at < install_at and install_at < navmesh_install_at,
+        "the improved deployable module is not installed after the electric floors, with the feature modules")
+    check(tracking_source:find("        mod._radar_targets = _collect_radar_targets()" .. LF
+        .. "        _scan_improved_deployables(mod._radar_targets, droppable_scan_due)" .. LF, 1, true) ~= nil,
+        "the improved deployable scan does not run on every scan, right after the radar targets are collected")
+    check(tracking_source:find("        _reset_improved_deployable_state()" .. LF, 1, true) ~= nil,
+        "the mission reset does not clear the improved deployables")
+
+    -- The game's own names; Field Improvisation's keywords and buff template, the buff extension class
+    -- of another player on a client, the Medical Crate unit template and the field its heal keeps.
+    for _, line in ipairs({
+        '    local AMMO_KEYWORD = "improved_ammo_pickups"',
+        '    local MEDICAL_KEYWORD = "improved_medical_crate"',
+        '    local TALENT_BUFF_TEMPLATE_NAME = "veteran_better_deployables"',
+        '    local HUSK_BUFF_EXTENSION_CLASS = "PlayerHuskBuffExtension"',
+        '    local MEDICAL_CRATE_TEMPLATE_PATH = '
+            .. '"scripts/extension_systems/unit_templates/medical_crate_deployable_unit_template"',
+    }) do
+        check(improved_source:find(LF .. line .. LF, 1, true) ~= nil, "the improved deployables do not name " .. line)
+    end
+
+    check(improved_source:find('rawget(logic, "_players_have_improved_keyword")', 1, true) ~= nil,
+        "a deployed Medical Crate is not read from the state its heal keeps")
+
+    -- One safe hook on the husk init, placed through the unit template's require, and nothing driven.
+    local hooks = 0
+    local hook_require_at = improved_source:find("mod:hook_require(MEDICAL_CRATE_TEMPLATE_PATH, function(", 1, true)
+    local hook_safe_at = improved_source:find('mod:hook_safe(medical_crate_template, "husk_init", ', 1, true)
+
+    for _ in improved_source:gmatch("mod:hook") do
+        hooks = hooks + 1
+    end
+
+    check(hooks == 2 and hook_require_at ~= nil and hook_safe_at ~= nil and hook_require_at < hook_safe_at,
+        "the improved deployables do not hook the Medical Crate husk init once, through the template's require")
+    check(improved_source:find("ProximityHeal", 1, true) == nil and improved_source:find(":add_buff", 1, true) == nil
+        and improved_source:find(":set_", 1, true) == nil,
+        "the improved deployable module reaches into the crates' heal or drives the game")
+
+    -- The HUD asks the module, inside the draw, how each of the four kinds is marked; the Consecrate
+    -- icon sits beside the icon on their presentations alone, by a gap ratio of their own on the
+    -- deployed crates.
+    check(hud_source:find("local get_improved_deployable_look = mod.get_improved_deployable_look" .. LF, 1, true) ~= nil
+        and hud_source:find(LF .. "local get_improved_deployable_look", 1, true) == nil
+        and improved_source:find("    function mod:get_improved_deployable_look(kind, unit)" .. LF, 1, true) ~= nil,
+        "the HUD does not read the improved deployable look from the module while it draws")
+
+    local upgrade_icons = 0
+    local upgrade_icon_at = hud_source:find(UPGRADE_ICON, 1, true)
+
+    while upgrade_icon_at ~= nil do
+        upgrade_icons = upgrade_icons + 1
+        upgrade_icon_at = hud_source:find(UPGRADE_ICON, upgrade_icon_at + 1, true)
+    end
+
+    check(upgrade_icons == #IMPROVABLE_KINDS,
+        "the HUD names the upgrade icon " .. upgrade_icons .. " times instead of once per improvable kind")
+
+    -- The deployed crates' icon art sits inside wider transparent margins than the pickups', so their
+    -- upgrade icon's box comes closer to, or overlaps, their icon's; the collectible crates keep the
+    -- default gap.
+    local GAP_RATIOS = {
+        pickup_ammo_cache_deployable = "-0.22",
+        medical_crate_deployable = "-0.05",
+    }
+    local gap_ratios = 0
+
+    for _ in hud_source:gmatch(LF .. "        overlay_gap_ratio = ") do
+        gap_ratios = gap_ratios + 1
+    end
+
+    check(gap_ratios == 2,
+        "the HUD gives " .. gap_ratios .. " presentations a gap ratio instead of the two deployed crates")
+
+    for _, kind in ipairs(IMPROVABLE_KINDS) do
+        local presentation = hud_source:match(LF .. "    " .. kind .. " = {(.-)" .. LF .. "    },") or ""
+        local gap_ratio = GAP_RATIOS[kind]
+
+        check(presentation:find(LF .. '        improved_icon = "' .. UPGRADE_ICON .. '",', 1, true) ~= nil
+            and presentation:find(LF .. '        overlay_anchor = "center_left",', 1, true) ~= nil,
+            kind .. ": its presentation does not take the upgrade icon beside its icon")
+
+        if gap_ratio ~= nil then
+            check(presentation:find(LF .. "        overlay_gap_ratio = " .. gap_ratio .. ",", 1, true) ~= nil,
+                kind .. ": its upgrade icon does not keep a gap of " .. gap_ratio .. " of its icon size")
+        else
+            check(presentation:find("overlay_gap_ratio", 1, true) == nil,
+                kind .. ": its upgrade icon does not keep the default gap of the pickups")
+        end
+    end
+
+    local stimm_presentation = hud_source:match(LF .. "    broker_stimm_field_crate_deployable = {(.-)" .. LF .. "    },")
+
+    check(stimm_presentation ~= nil and stimm_presentation:find("upgrade_item", 1, true) == nil
+        and stimm_presentation:find("improved_icon", 1, true) == nil
+        and stimm_presentation:find("overlay_gap_ratio", 1, true) == nil,
+        "the Stimm Supply takes the improved crates' upgrade icon or its gap")
+    check(hud_source:find('            if visual and visual.overlay_anchor == "center_left" then' .. LF
+        .. "                overlay_offset[1] = icon_offset[1] - "
+        .. "RadarHudWidgets.marker_side_gap(size, visual.overlay_gap_ratio)" .. LF
+        .. "                    - overlay_size" .. LF, 1, true) ~= nil
+        and hud_source:find('visual.overlay_anchor == "center_left" and visual.color or nil', 1, true) ~= nil
+        and widgets_source:find(LF .. "    marker_side_gap = _marker_side_gap," .. LF, 1, true) ~= nil,
+        "the HUD does not place a left overlay beside the icon by its marker's own gap ratio, in the marker colour")
+
+    -- The deployed Medical Crate has no ring accent of its own any more; "ring_accent" covers its
+    -- presentation field, widget content, fit helper and draw_marker_ring_accent alike.
+    local renderer_source = assert(io.open("Radar/scripts/mods/Radar/ui/Radar_hud_renderer.lua")):read("*a")
+
+    for _, entry in ipairs({
+        { "ui/Radar_hud_element.lua", hud_source },
+        { "ui/Radar_hud_widgets.lua", widgets_source },
+        { "ui/Radar_hud_renderer.lua", renderer_source },
+    }) do
+        check(entry[2]:find("ring_accent", 1, true) == nil, entry[1] .. " still mentions the ring accent")
+    end
+
+    -- An improved crate changes its marker colour in the HUD alone: its colour kind, and so its
+    -- nearby highlight, stays the kind's own. The two improved colours are colour kinds only, under
+    -- the indicator and shown in its colour modes, and they are the ones the module looks up.
+    local color_kind_body =
+        color_settings_source:match("    function mod:get_marker_color_kind%(kind, meta%)(.-)" .. LF .. "    end" .. LF)
+
+    check(color_kind_body ~= nil and color_kind_body:find("improved", 1, true) == nil,
+        "the colour kind of an improved crate changes, so its nearby highlight would too")
+
+    for _, kind in ipairs(IMPROVABLE_KINDS) do
+        check(mod:get_marker_color_kind(kind, nil) == kind, kind .. ": is not coloured under its own kind")
+    end
+
+    local improved_prefixes = {}
+
+    for i, descriptor in ipairs(color_settings.anchored_color_settings.improved_deployables_look or {}) do
+        improved_prefixes[i] = descriptor.prefix
+        check(descriptor.label_role == "improved_state" and type(descriptor.show_in_mode) == "table"
+            and table.concat(descriptor.show_in_mode, ",") == "color,icon_and_color",
+            tostring(descriptor.prefix) .. " is not an improved state colour shown in the indicator's colour modes")
+    end
+
+    check(table.concat(improved_prefixes, ",") == "improved_ammo_crate_marker,improved_medical_crate_marker",
+        "the indicator holds the colours " .. table.concat(improved_prefixes, ","))
+
+    local color_kinds = improved_source:match("    local COLOR_KIND_BY_KIND = {(.-)" .. LF .. "    }") or ""
+    local color_kind_count = 0
+
+    for kind, color_kind in color_kinds:gmatch('([%a_]+) = "([%a_]+)"') do
+        color_kind_count = color_kind_count + 1
+        check(hud_source:match(LF .. "    " .. kind .. " = {(.-)" .. LF .. "    },") ~= nil
+            and color_settings.default_marker_color(color_kind) ~= nil,
+            kind .. ": the module looks up the colour " .. color_kind .. ", which is not registered")
+    end
+
+    check(color_kind_count == #IMPROVABLE_KINDS,
+        "the module gives " .. color_kind_count .. " kinds an improved colour instead of the four improvable ones")
+
+    -- Every text of the improved crates' settings in every language; the indicator and the estimate
+    -- name Field Improvisation by the game's own name, and the estimate the Psykhanium as well. Their
+    -- group is gone, and its title with it.
+    check(localization.improved_deployables_group == nil, "the removed improved deployables group keeps its text")
+
+    for _, key in ipairs({
+        "improved_deployables_look",
+        "improved_deployables_look_icon",
+        "improved_deployables_look_color",
+        "improved_deployables_look_icon_and_color",
+        "improved_deployables_show_on",
+        "improved_deployables_show_on_all",
+        "improved_deployables_show_on_collectible",
+        "improved_deployables_show_on_deployed",
+        "improved_deployables_estimate",
+        "improved_ammo_crate_color_title",
+        "improved_medical_crate_color_title",
+        "improved_deployables_look_tooltip",
+        "improved_deployables_show_on_tooltip",
+        "improved_deployables_estimate_tooltip",
+        "improved_deployable_color_slider_tooltip",
+    }) do
+        for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+            local text = localization[key] and localization[key][language]
+
+            check(type(text) == "string" and text ~= "" and text ~= key and not text:match("^[%l%d_]+$"),
+                key .. " (" .. language .. "): has no text")
+        end
+    end
+
+    for _, language in ipairs(LOCALIZATION_LANGUAGES) do
+        local look_text = (localization.improved_deployables_look_tooltip or {})[language] or ""
+        local estimate_text = (localization.improved_deployables_estimate_tooltip or {})[language] or ""
+
+        check(look_text:find("loc_talent_veteran_better_deployables", 1, true) ~= nil,
+            "improved_deployables_look_tooltip (" .. language .. "): does not name Field Improvisation")
+        check(estimate_text:find("loc_talent_veteran_better_deployables", 1, true) ~= nil
+            and estimate_text:find("loc_training_ground_view", 1, true) ~= nil,
+            "improved_deployables_estimate_tooltip (" .. language .. "): does not name Field Improvisation and the "
+                .. "Psykhanium")
+    end
+end
+
 if #problems > 0 then
     for i = 1, #problems do
         io.write("FAIL ", problems[i], "\n")

@@ -1476,6 +1476,20 @@ local _color_tooltip_texts = {
         ["zh-cn"] = "谜题等待玩家或正在解谜时，所有任务目标类别的谜题装置的标记及其附近高亮改用此颜色，替代类别颜色。不透明度是 Alpha 通道。",
         ["zh-tw"] = "謎題等待玩家或正在解謎時，所有任務目標類別的謎題裝置標記及其附近醒目標示改用此顏色，取代類別顏色。不透明度是 Alpha 通道。",
     },
+    improved_deployable = {
+        en = "Adjust the ARGB color an improved Ammo Crate or Medical Crate marker takes while Improved crates shows the marker color. Its nearby highlight keeps the color of its own item. Opacity is the alpha channel.",
+        fr = "Ajuste la couleur ARGB que prend le marqueur d'une caisse de munitions ou d'une caisse de soins améliorée quand « Caisses améliorées » affiche la couleur du marqueur. Sa surbrillance proche garde la couleur de son propre objet. L'opacité est le canal alpha.",
+        de = "Passt die ARGB-Farbe an, die der Marker einer verbesserten Munitionskiste oder Medizinkiste annimmt, während „Verbesserte Kisten“ die Markerfarbe zeigt. Ihre nahe Hervorhebung behält die Farbe ihres eigenen Gegenstands. Deckkraft ist der Alphakanal.",
+        it = "Regola il colore ARGB che assume il marcatore di una cassa di munizioni o di una cassa medica migliorata mentre “Casse migliorate” mostra il colore del marcatore. La sua evidenziazione vicina mantiene il colore del proprio oggetto. L'opacità è il canale alfa.",
+        es = "Ajusta el color ARGB que toma el marcador de una caja de munición o una caja médica mejorada mientras «Cajas mejoradas» muestra el color del marcador. Su resaltado cercano conserva el color de su propio objeto. La opacidad es el canal alfa.",
+        pl = "Dostosowuje kolor ARGB znacznika ulepszonej skrzyni z amunicją lub skrzyni medycznej, gdy opcja „Ulepszone skrzynie” pokazuje kolor znacznika. Jej pobliskie podświetlenie zachowuje kolor jej własnego przedmiotu. Krycie to kanał alfa.",
+        ["pt-br"] = "Ajusta a cor ARGB que o marcador de um caixote de munição ou caixote médico aprimorado assume enquanto “Caixotes aprimorados” mostra a cor do marcador. O destaque próximo mantém a cor do próprio item. A opacidade é o canal alfa.",
+        ru = "Настраивает ARGB-цвет маркера улучшенного контейнера с боеприпасами или контейнера с медикаментами, пока параметр «Улучшенные контейнеры» показывает цвет маркера. Подсветка рядом сохраняет цвет своего предмета. Непрозрачность — это альфа-канал.",
+        ja = "「強化されたクレート」がマーカーの色を使うとき、強化された弾薬クレートやメディカルクレートのマーカーに使う ARGB 色を調整します。近距離ハイライトはそのアイテム自身の色のままです。不透明度はアルファチャンネルです。",
+        ko = "“강화된 상자”가 마커 색상을 사용할 때 강화된 탄약 상자나 약 상자 마커에 적용할 ARGB 색상을 조정합니다. 근처 강조는 해당 아이템 자체의 색상을 유지합니다. 불투명도는 알파 채널입니다.",
+        ["zh-cn"] = "“强化的箱子”使用标记颜色时，调整强化弹药箱或医疗箱标记使用的 ARGB 颜色。其附近高亮保留该物品自身的颜色。不透明度是 Alpha 通道。",
+        ["zh-tw"] = "「強化的箱子」使用標記顏色時，調整強化彈藥箱或醫療箱標記使用的 ARGB 顏色。其附近醒目標示保留該物品本身的顏色。不透明度是 Alpha 通道。",
+    },
     pox_gas_indicator = {
         en = "Colors the Pox Gas indicator in one of its states. Safe is outside every gas zone, potential danger inside a zone whose gas is off, and active danger inside harmful gas. While the gas of your zone warns, the indicator changes between the potential and the imminent color. Opacity is the alpha channel.",
         fr = "Colore l'indicateur de Gaz vérolé dans l'un de ses états. Sûr signifie hors de toute zone de gaz, danger potentiel dans une zone dont le gaz est coupé, et danger actif dans un gaz nocif. Pendant que le gaz de votre zone avertit, l'indicateur alterne entre la couleur du danger potentiel et celle du danger imminent. L'opacité est le canal alpha.",
@@ -1664,6 +1678,75 @@ local function _hazard_patch_tooltip(texts, sources)
     return tooltip
 end
 
+--- Opening and closing quotation marks around a name inside a text, by language code; English leaves names unquoted.
+local _name_quote_marks = {
+    en = { "", "" },
+    fr = { "« ", " »" },
+    de = { "„", "“" },
+    it = { "“", "”" },
+    es = { "«", "»" },
+    pl = { "„", "”" },
+    ["pt-br"] = { "“", "”" },
+    ru = { "«", "»" },
+    ja = { "「", "」" },
+    ko = { "“", "”" },
+    ["zh-cn"] = { "“", "”" },
+    ["zh-tw"] = { "「", "」" },
+}
+
+--- Returns a name inside the quotation marks of a language.
+-- string: language language code
+-- string: name name to quote
+-- treturn: string
+local function _quoted_name(language, name)
+    local marks = _name_quote_marks[language]
+
+    return marks[1] .. name .. marks[2]
+end
+
+--- Builds the tooltip of the improved crates option, naming Field Improvisation, in every language.
+-- treturn: tab texts by language code
+local function _improved_deployables_look_tooltip()
+    local talent = _game_name("loc_talent_veteran_better_deployables")
+
+    return {
+        en = "How an Ammo Crate or Medical Crate is marked while " .. talent .. " or another effect improves it: the upgrade icon left of its marker, the marker colors below, or both. Off draws every marker as before.",
+        fr = "Comment une caisse de munitions ou une caisse de soins est signalée tant que " .. _quoted_name("fr", talent) .. " ou un autre effet l'améliore : l'icône d'amélioration à gauche de son marqueur, les couleurs de marqueur ci-dessous, ou les deux. « Désactivé » dessine chaque marqueur comme avant.",
+        de = "Wie eine Munitionskiste oder Medizinkiste markiert wird, solange " .. _quoted_name("de", talent) .. " oder ein anderer Effekt sie verbessert: das Verbesserungssymbol links vom Marker, die Markerfarben darunter oder beides. „Aus“ zeichnet jeden Marker wie bisher.",
+        it = "Come viene segnalata una cassa di munizioni o una cassa medica mentre " .. _quoted_name("it", talent) .. " o un altro effetto la migliora: l'icona di miglioramento a sinistra del marcatore, i colori del marcatore qui sotto, o entrambi. “Disattivato” disegna ogni marcatore come prima.",
+        es = "Cómo se marca una caja de munición o una caja médica mientras " .. _quoted_name("es", talent) .. " u otro efecto la mejora: el icono de mejora a la izquierda de su marcador, los colores del marcador de abajo, o ambos. «Desactivado» dibuja cada marcador como antes.",
+        pl = "Jak oznaczana jest skrzynia z amunicją lub skrzynia medyczna, gdy " .. _quoted_name("pl", talent) .. " lub inny efekt ją ulepsza: ikona ulepszenia po lewej stronie znacznika, kolory znacznika poniżej albo oba. „Wyłączone” rysuje każdy znacznik jak dotąd.",
+        ["pt-br"] = "Como um caixote de munição ou caixote médico é marcado enquanto " .. _quoted_name("pt-br", talent) .. " ou outro efeito o aprimora: o ícone de aprimoramento à esquerda do marcador, as cores do marcador abaixo, ou ambos. “Desativado” desenha cada marcador como antes.",
+        ru = "Как отмечаются контейнер с боеприпасами или контейнер с медикаментами, пока их улучшает " .. _quoted_name("ru", talent) .. " или другой эффект: значок улучшения слева от маркера, цвета маркера ниже или и то и другое. «Выкл.» рисует все маркеры как прежде.",
+        ja = _quoted_name("ja", talent) .. "やその他の効果で強化された弾薬クレートやメディカルクレートの表示方法です。マーカーの左のアップグレードアイコン、下のマーカーの色、またはその両方を使います。「オフ」にするとすべてのマーカーが従来どおり表示されます。",
+        ko = _quoted_name("ko", talent) .. " 또는 다른 효과로 강화된 탄약 상자나 약 상자를 표시하는 방식입니다. 마커 왼쪽의 업그레이드 아이콘, 아래의 마커 색상, 또는 둘 다를 사용합니다. “끔”으로 두면 모든 마커가 이전과 같이 표시됩니다.",
+        ["zh-cn"] = _quoted_name("zh-cn", talent) .. "或其他效果强化弹药箱或医疗箱时的标记方式：标记左侧的升级图标、下方的标记颜色，或两者兼用。“关闭”时所有标记保持原样。",
+        ["zh-tw"] = _quoted_name("zh-tw", talent) .. "或其他效果強化彈藥箱或醫療箱時的標記方式：標記左側的升級圖示、下方的標記顏色，或兩者並用。「關閉」時所有標記維持原樣。",
+    }
+end
+
+--- Builds the tooltip of the deployed Medical Crate estimate, naming Field Improvisation and the Psykhanium, in every language.
+-- treturn: tab texts by language code
+local function _improved_deployables_estimate_tooltip()
+    local talent = _game_name("loc_talent_veteran_better_deployables")
+    local psykhanium = _game_name("loc_training_ground_view")
+
+    return {
+        en = "On official servers the game does not tell your client whether a deployed Medical Crate is improved. With this on, a Medical Crate placed while your radar is running is marked when you or a teammate had " .. talent .. " at that moment. Crates already placed when you joined or reloaded the mod stay unmarked. When you host, play solo or are in the " .. psykhanium .. ", the game's own state is always used.",
+        fr = "Sur les serveurs officiels, le jeu n'indique pas à votre client si une caisse de soins déployée est améliorée. Avec cette option, une caisse de soins posée pendant que votre radar fonctionne est signalée si le talent " .. _quoted_name("fr", talent) .. " était actif sur vous ou sur un coéquipier à ce moment-là. Les caisses déjà posées à votre arrivée ou au rechargement du mod restent sans marque. Quand vous hébergez, jouez en solo ou êtes dans " .. _quoted_name("fr", psykhanium) .. ", l'état du jeu lui-même est toujours utilisé.",
+        de = "Auf offiziellen Servern teilt das Spiel deinem Client nicht mit, ob eine aufgestellte Medizinkiste verbessert ist. Ist dies an, wird eine Medizinkiste, die aufgestellt wird, während dein Radar läuft, markiert, wenn das Talent " .. _quoted_name("de", talent) .. " in diesem Moment bei dir oder einem Teamkameraden aktiv war. Kisten, die bei deinem Beitritt oder beim Neuladen der Mod schon standen, bleiben unmarkiert. Als Host, im Solospiel oder in " .. _quoted_name("de", psykhanium) .. " wird immer der Zustand des Spiels selbst verwendet.",
+        it = "Sui server ufficiali il gioco non comunica al tuo client se una cassa medica schierata è migliorata. Con questa opzione, una cassa medica piazzata mentre il tuo radar è attivo viene segnalata se in quel momento il talento " .. _quoted_name("it", talent) .. " era attivo su di te o su un compagno. Le casse già piazzate quando sei entrato o quando la mod è stata ricaricata restano senza segno. Quando ospiti, giochi da solo o sei in " .. _quoted_name("it", psykhanium) .. ", viene sempre usato lo stato del gioco stesso.",
+        es = "En los servidores oficiales, el juego no le dice a tu cliente si una caja médica desplegada está mejorada. Con esta opción, una caja médica colocada mientras tu radar está activo se marca si en ese momento el talento " .. _quoted_name("es", talent) .. " estaba activo en ti o en un compañero. Las cajas ya colocadas cuando te uniste o cuando se recargó el mod quedan sin marcar. Cuando eres anfitrión, juegas en solitario o estás en " .. _quoted_name("es", psykhanium) .. ", siempre se usa el estado del propio juego.",
+        pl = "Na oficjalnych serwerach gra nie informuje twojego klienta, czy rozstawiona skrzynia medyczna jest ulepszona. Gdy ta opcja jest włączona, skrzynia medyczna położona, gdy twój radar działa, zostaje oznaczona, jeśli w tym momencie talent " .. _quoted_name("pl", talent) .. " działał u ciebie lub członka drużyny. Skrzynie położone przed twoim dołączeniem lub ponownym wczytaniem moda pozostają nieoznaczone. Gdy jesteś gospodarzem, grasz solo lub jesteś w " .. _quoted_name("pl", psykhanium) .. ", zawsze używany jest stan samej gry.",
+        ["pt-br"] = "Nos servidores oficiais, o jogo não informa ao seu cliente se um caixote médico posicionado está aprimorado. Com esta opção, um caixote médico colocado enquanto seu radar está ativo é marcado se, naquele momento, o talento " .. _quoted_name("pt-br", talent) .. " estava ativo em você ou em um companheiro. Caixotes já colocados quando você entrou ou quando o mod foi recarregado ficam sem marca. Quando você hospeda, joga sozinho ou está em " .. _quoted_name("pt-br", psykhanium) .. ", o estado do próprio jogo é sempre usado.",
+        ru = "На официальных серверах игра не сообщает вашему клиенту, улучшен ли установленный контейнер с медикаментами. Если включено, контейнер с медикаментами, установленный, пока работает ваш радар, отмечается, если в этот момент у вас или у товарища по команде был талант " .. _quoted_name("ru", talent) .. ". Контейнеры, установленные до вашего входа или до перезагрузки мода, остаются без отметки. Когда вы хост, играете в одиночку или находитесь в " .. _quoted_name("ru", psykhanium) .. ", всегда используется состояние самой игры.",
+        ja = "公式サーバーでは、設置されたメディカルクレートが強化されているかどうかをゲームがクライアントに伝えません。オンにすると、レーダーの動作中に設置されたメディカルクレートは、その時点であなたか味方に" .. _quoted_name("ja", talent) .. "があればマークされます。参加時やモッド再読み込み時にすでに設置されていたクレートはマークされません。ホスト、ソロプレイ、または" .. _quoted_name("ja", psykhanium) .. "では、常にゲーム自体の状態が使われます。",
+        ko = "공식 서버에서는 설치된 약 상자가 강화되었는지 게임이 클라이언트에 알려주지 않습니다. 켜면 레이더가 작동하는 동안 설치된 약 상자는 그 순간 당신이나 팀원에게 " .. _quoted_name("ko", talent) .. "이(가) 있었다면 표시됩니다. 참가하거나 모드를 다시 불러왔을 때 이미 설치되어 있던 상자는 표시되지 않습니다. 호스트이거나 솔로 플레이 중이거나 " .. _quoted_name("ko", psykhanium) .. "에 있을 때는 항상 게임 자체의 상태를 사용합니다.",
+        ["zh-cn"] = "在官方服务器上，游戏不会告诉你的客户端已部署的医疗箱是否被强化。开启后，在你的雷达运行时放置的医疗箱，若当时你或队友拥有" .. _quoted_name("zh-cn", talent) .. "，就会被标记。你加入时或模组重新加载时已经放置的医疗箱不会被标记。你担任主机、单人游戏或在" .. _quoted_name("zh-cn", psykhanium) .. "中时，始终使用游戏自身的状态。",
+        ["zh-tw"] = "在官方伺服器上，遊戲不會告訴你的用戶端已部署的醫療箱是否被強化。開啟後，在你的雷達運作時放置的醫療箱，若當時你或隊友擁有" .. _quoted_name("zh-tw", talent) .. "，就會被標記。你加入時或模組重新載入時已放置的醫療箱不會被標記。你擔任主機、單人遊戲或在" .. _quoted_name("zh-tw", psykhanium) .. "中時，一律使用遊戲本身的狀態。",
+    }
+end
+
 --- The DMF localization table.
 return {
     mod_name = {
@@ -1846,6 +1929,7 @@ return {
     enemy_boss_bracket_color_slider_tooltip = _color_tooltip_text("enemy_boss_bracket"),
     enemy_rodin_karnak_skull_color_slider_tooltip = _color_tooltip_text("enemy_rodin_karnak_skull"),
     mission_objective_minigame_color_slider_tooltip = _color_tooltip_text("mission_objective_minigame"),
+    improved_deployable_color_slider_tooltip = _color_tooltip_text("improved_deployable"),
     pox_gas_indicator_color_slider_tooltip = _color_tooltip_text("pox_gas_indicator"),
     hazard_zone_color_slider_tooltip = _color_tooltip_text("hazard_zone"),
     expedition_location_color_slider_tooltip = _color_tooltip_text("expedition_location"),
@@ -5836,6 +5920,147 @@ return {
         ["zh-cn"] = "兴奋剂补给 (已部署)",
         ["zh-tw"] = "興奮劑補給 (已部署)",
     },
+    improved_deployables_look = {
+        en = "Improved crates",
+        fr = "Caisses améliorées",
+        de = "Verbesserte Kisten",
+        it = "Casse migliorate",
+        es = "Cajas mejoradas",
+        pl = "Ulepszone skrzynie",
+        ["pt-br"] = "Caixotes aprimorados",
+        ru = "Улучшенные контейнеры",
+        ja = "強化されたクレート",
+        ko = "강화된 상자",
+        ["zh-cn"] = "强化的箱子",
+        ["zh-tw"] = "強化的箱子",
+    },
+    improved_deployables_look_icon = {
+        en = "Upgrade icon",
+        fr = "Icône d'amélioration",
+        de = "Verbesserungssymbol",
+        it = "Icona di miglioramento",
+        es = "Icono de mejora",
+        pl = "Ikona ulepszenia",
+        ["pt-br"] = "Ícone de aprimoramento",
+        ru = "Значок улучшения",
+        ja = "アップグレードアイコン",
+        ko = "업그레이드 아이콘",
+        ["zh-cn"] = "升级图标",
+        ["zh-tw"] = "升級圖示",
+    },
+    improved_deployables_look_color = _color_label_text("marker"),
+    improved_deployables_look_icon_and_color = {
+        en = "Upgrade icon and color",
+        fr = "Icône d'amélioration et couleur",
+        de = "Verbesserungssymbol und Farbe",
+        it = "Icona di miglioramento e colore",
+        es = "Icono de mejora y color",
+        pl = "Ikona ulepszenia i kolor",
+        ["pt-br"] = "Ícone de aprimoramento e cor",
+        ru = "Значок улучшения и цвет",
+        ja = "アップグレードアイコンと色",
+        ko = "업그레이드 아이콘 및 색상",
+        ["zh-cn"] = "升级图标和颜色",
+        ["zh-tw"] = "升級圖示和顏色",
+    },
+    improved_deployables_show_on = {
+        en = "Show on",
+        fr = "Afficher sur",
+        de = "Anzeigen bei",
+        it = "Mostra su",
+        es = "Mostrar en",
+        pl = "Pokazuj na",
+        ["pt-br"] = "Mostrar em",
+        ru = "Показывать для",
+        ja = "表示対象",
+        ko = "표시 대상",
+        ["zh-cn"] = "显示于",
+        ["zh-tw"] = "顯示於",
+    },
+    improved_deployables_show_on_all = {
+        en = "Collectible and deployed",
+        fr = "À ramasser et déployées",
+        de = "Aufsammelbar und aufgestellt",
+        it = "Raccoglibili e schierate",
+        es = "Recogibles y desplegadas",
+        pl = "Do podniesienia i rozstawione",
+        ["pt-br"] = "Coletáveis e posicionados",
+        ru = "Подбираемые и установленные",
+        ja = "拾えるものと設置済み",
+        ko = "획득 가능 및 설치됨",
+        ["zh-cn"] = "可拾取和已部署",
+        ["zh-tw"] = "可拾取和已部署",
+    },
+    improved_deployables_show_on_collectible = {
+        en = "Collectible only",
+        fr = "À ramasser uniquement",
+        de = "Nur aufsammelbar",
+        it = "Solo raccoglibili",
+        es = "Solo recogibles",
+        pl = "Tylko do podniesienia",
+        ["pt-br"] = "Somente coletáveis",
+        ru = "Только подбираемые",
+        ja = "拾えるもののみ",
+        ko = "획득 가능한 것만",
+        ["zh-cn"] = "仅可拾取",
+        ["zh-tw"] = "僅可拾取",
+    },
+    improved_deployables_show_on_deployed = {
+        en = "Deployed only",
+        fr = "Déployées uniquement",
+        de = "Nur aufgestellt",
+        it = "Solo schierate",
+        es = "Solo desplegadas",
+        pl = "Tylko rozstawione",
+        ["pt-br"] = "Somente posicionados",
+        ru = "Только установленные",
+        ja = "設置済みのみ",
+        ko = "설치된 것만",
+        ["zh-cn"] = "仅已部署",
+        ["zh-tw"] = "僅已部署",
+    },
+    improved_deployables_estimate = {
+        en = "Estimate deployed Medical Crates",
+        fr = "Estimer les caisses de soins déployées",
+        de = "Aufgestellte Medizinkisten schätzen",
+        it = "Stima le casse mediche schierate",
+        es = "Estimar cajas médicas desplegadas",
+        pl = "Szacuj rozstawione skrzynie medyczne",
+        ["pt-br"] = "Estimar caixotes médicos posicionados",
+        ru = "Оценивать установленные контейнеры с медикаментами",
+        ja = "設置済みメディカルクレートを推定",
+        ko = "설치된 약 상자 추정",
+        ["zh-cn"] = "估算已部署的医疗箱",
+        ["zh-tw"] = "估算已部署的醫療箱",
+    },
+    improved_ammo_crate_color_title = {
+        en = "Improved Ammo Crate color",
+        fr = "Couleur de caisse de munitions améliorée",
+        de = "Farbe der verbesserten Munitionskiste",
+        it = "Colore cassa di munizioni migliorata",
+        es = "Color de caja de munición mejorada",
+        pl = "Kolor ulepszonej skrzyni z amunicją",
+        ["pt-br"] = "Cor do caixote de munição aprimorado",
+        ru = "Цвет улучшенного контейнера с боеприпасами",
+        ja = "強化された弾薬クレートの色",
+        ko = "강화된 탄약 상자 색상",
+        ["zh-cn"] = "强化弹药箱颜色",
+        ["zh-tw"] = "強化彈藥箱顏色",
+    },
+    improved_medical_crate_color_title = {
+        en = "Improved Medical Crate color",
+        fr = "Couleur de caisse de soins améliorée",
+        de = "Farbe der verbesserten Medizinkiste",
+        it = "Colore cassa medica migliorata",
+        es = "Color de caja médica mejorada",
+        pl = "Kolor ulepszonej skrzyni medycznej",
+        ["pt-br"] = "Cor do caixote médico aprimorado",
+        ru = "Цвет улучшенного контейнера с медикаментами",
+        ja = "強化されたメディカルクレートの色",
+        ko = "강화된 약 상자 색상",
+        ["zh-cn"] = "强化医疗箱颜色",
+        ["zh-tw"] = "強化醫療箱顏色",
+    },
 
     enemies_group = {
         en = "Enemies",
@@ -8511,6 +8736,22 @@ return {
         ["zh-cn"] = "在雷达上显示已部署的兴奋剂补给及其效果范围。",
         ["zh-tw"] = "在雷達上顯示已部署的興奮劑補給及其效果範圍。",
     },
+    improved_deployables_look_tooltip = _improved_deployables_look_tooltip(),
+    improved_deployables_show_on_tooltip = {
+        en = "Marks collectible crates lying in the level, deployed ones a player has placed, or both. Whether a marker shows at all is still decided by the option of its own item.",
+        fr = "Signale les caisses à ramasser posées dans le niveau, celles qu'un joueur a déployées, ou les deux. L'option de leur propre objet décide toujours si leur marqueur s'affiche.",
+        de = "Markiert aufsammelbare Kisten im Level, von Spielern aufgestellte oder beide. Ob ein Marker überhaupt erscheint, entscheidet weiterhin die Option seines eigenen Gegenstands.",
+        it = "Segnala le casse raccoglibili nel livello, quelle schierate da un giocatore, o entrambe. L'opzione del loro oggetto decide sempre se il marcatore viene mostrato.",
+        es = "Marca las cajas recogibles del nivel, las que un jugador ha desplegado, o ambas. La opción de su propio objeto sigue decidiendo si su marcador se muestra.",
+        pl = "Oznacza skrzynie do podniesienia leżące na poziomie, rozstawione przez gracza albo obie. O tym, czy znacznik w ogóle się pojawia, nadal decyduje opcja jego przedmiotu.",
+        ["pt-br"] = "Marca os caixotes coletáveis no nível, os que um jogador posicionou, ou ambos. A opção do próprio item continua decidindo se o marcador aparece.",
+        ru = "Отмечает подбираемые контейнеры на уровне, установленные игроком или и те и другие. Показывается ли маркер вообще, по-прежнему решает параметр его предмета.",
+        ja = "レベルに置かれた拾えるクレート、プレイヤーが設置したクレート、またはその両方をマークします。マーカー自体を表示するかどうかは、引き続き各アイテムの設定で決まります。",
+        ko = "레벨에 놓인 획득 가능한 상자, 플레이어가 설치한 상자, 또는 둘 다를 표시합니다. 마커 자체의 표시 여부는 여전히 각 아이템의 설정이 결정합니다.",
+        ["zh-cn"] = "标记关卡中可拾取的箱子、玩家已部署的箱子，或两者。标记是否显示仍由其所属物品的选项决定。",
+        ["zh-tw"] = "標記關卡中可拾取的箱子、玩家已部署的箱子，或兩者。標記是否顯示仍由其所屬物品的選項決定。",
+    },
+    improved_deployables_estimate_tooltip = _improved_deployables_estimate_tooltip(),
     enemies_icon_scale_tooltip = {
         en = "Adjust the icon size for all enemy markers as a percentage.",
         fr = "Ajuste la taille des icônes de tous les marqueurs d'ennemis en pourcentage.",

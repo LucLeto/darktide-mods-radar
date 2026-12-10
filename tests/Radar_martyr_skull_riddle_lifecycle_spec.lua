@@ -11,6 +11,7 @@ local LIQUID_AREAS_PATH = "Radar/scripts/mods/Radar/Radar_liquid_areas.lua"
 local HAZARD_PATCHES_PATH = "Radar/scripts/mods/Radar/Radar_hazard_patches.lua"
 local HAZARD_ZONES_PATH = "Radar/scripts/mods/Radar/Radar_hazard_zones.lua"
 local ELECTRIC_FLOORS_PATH = "Radar/scripts/mods/Radar/Radar_electric_floors.lua"
+local IMPROVED_DEPLOYABLES_PATH = "Radar/scripts/mods/Radar/Radar_improved_deployables.lua"
 
 local BUTTONS = {
     {
@@ -142,6 +143,9 @@ local function new_harness()
     end
 
     function mod:hook()
+    end
+
+    function mod:hook_require()
     end
 
     function mod:hook_safe(class_or_name, method_name, callback)
@@ -294,6 +298,7 @@ local function new_harness()
     install(HAZARD_PATCHES_PATH, env)
     install(HAZARD_ZONES_PATH, env)
     install(ELECTRIC_FLOORS_PATH, env)
+    install(IMPROVED_DEPLOYABLES_PATH, env)
 
     local update_internal = named_upvalue(captured.state_gameplay_update, "_update_internal")
     local scan_interactees = named_upvalue(update_internal, "_scan_interactees")
