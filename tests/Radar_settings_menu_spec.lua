@@ -1002,9 +1002,10 @@ check(parent_id("show_player_tag_distance_text") == "show_player_tags"
     and parent_id("player_tag_display_style") == "show_player_tags",
     "the player tag settings do not follow the player tag toggle")
 
--- Layout keeps the order the tabs had.
+-- Each tab keeps its sections in this order; Nearby Highlights follows Limits & filtering in General.
 local ORDER = {
-    layout_group = { "position_group", "radar_frame_group", "radar_colors_group", "radar_map_geometry_group", "nearby_highlight_group" },
+    general_group = { "general_availability_group", "general_input_group", "general_limits_filtering_group", "nearby_highlight_group", "general_scale_group" },
+    layout_group = { "position_group", "radar_frame_group", "radar_colors_group", "radar_map_geometry_group" },
     pickups_group = { "common_pickups_group", "materials_group", "environment_group", "deployables_group" },
     objectives_group = { "mission_objective_group", "primary_objective_group", "secondary_objective_group", "martyr_s_skull_group", "event_group" },
     expeditions_group = { "expeditions_location_group", "expeditions_specific_group" },

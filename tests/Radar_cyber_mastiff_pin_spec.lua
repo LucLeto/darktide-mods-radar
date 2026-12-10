@@ -275,6 +275,8 @@ test("a mastiff on its target stays on the radar over the tagged enemy it pins a
     local enemy = harness:unit(RANGE + 60, 0)
     local mastiff = harness:unit(RANGE + 60.5, 0.5)
 
+    -- The scans record an enemy's tagger, and a tag keeps it at the edge, only under this filter.
+    harness.mod:set("show_only_tagged_enemies", true)
     harness:track(enemy, GUNNER, "unit_data_system", { marked_by_player_slot = 1 })
     harness:track(mastiff, MASTIFF, "player_companion", { player_slot = 1, companion_action_target = enemy })
     harness.pinned[enemy] = true
@@ -292,6 +294,7 @@ test("a mastiff on its target stays on the radar over the tagged enemy it pins a
 
     -- An untagged enemy just inside the range keeps the mastiff on it just outside.
     harness:forget()
+    harness.mod:set("show_only_tagged_enemies", false)
 
     local inside = harness:unit(RANGE - 0.5, 0)
     local outside = harness:unit(RANGE + 1, 0)
@@ -313,6 +316,7 @@ test("a mastiff away from its target or without one keeps to the radar range", f
     local idle = harness:unit(RANGE + 10, 0)
     local near = harness:unit(5, 0)
 
+    harness.mod:set("show_only_tagged_enemies", true)
     harness:track(enemy, GUNNER, "unit_data_system", { marked_by_player_slot = 1 })
     harness:track(chasing, MASTIFF, "player_companion", { player_slot = 1, companion_action_target = enemy })
     harness:track(idle, MASTIFF, "player_companion", { player_slot = 2 })

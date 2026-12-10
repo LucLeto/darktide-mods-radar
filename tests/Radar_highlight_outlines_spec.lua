@@ -52,6 +52,9 @@ local function new_engine()
         cinematic = false,
         occlusion_queries = {},
         raycasts = {},
+        deprecated_raycasts = 0,
+        box_radius = {},
+        box_extents = {},
         infos = {},
         t = 0,
     }
@@ -115,6 +118,14 @@ local function new_harness(options)
     end
 
     env.Unit = {
+        -- The engine returns the box's pose and its half extents.
+        box = function(unit)
+            if engine.box_error then
+                error("the engine refused the box")
+            end
+
+            return "pose", engine.box_extents[unit]
+        end,
         alive = function(unit)
             count()
             return engine.alive[unit] == true
@@ -199,9 +210,15 @@ local function new_harness(options)
             return nil
         end,
     }
-    env.Vector3 = function(x, y, z)
-        return { x = x, y = y, z = z }
-    end
+    env.Vector3 = setmetatable({
+        length = function(v)
+            return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+        end,
+    }, {
+        __call = function(_, x, y, z)
+            return { x = x, y = y, z = z }
+        end,
+    })
     env.Managers = {
         state = {
             cinematic = {
@@ -218,8 +235,11 @@ local function new_harness(options)
     }
     -- Read by the runtime helpers while they install, so it has to exist before.
     env.PhysicsWorld = {
-        immediate_raycast = function(physics_world, origin, direction, distance, mode, types_key, types, filter_key,
-                                     filter)
+        -- Darktide 1.14 logs a warning for every call of the old name.
+        immediate_raycast = function()
+            engine.deprecated_raycasts = engine.deprecated_raycasts + 1
+        end,
+        raycast = function(physics_world, origin, direction, distance, mode, types_key, types, filter_key, filter)
             if engine.raycast_error then
                 error("the engine refused the raycast")
             end
@@ -232,7 +252,12 @@ local function new_harness(options)
                 filter = filter_key == "collision_filter" and filter or nil,
             }
 
-            return engine.hits
+            -- The dimming test asks for the closest hit: hit, position, distance, normal, actor.
+            if mode == "closest" then
+                return engine.closest_distance ~= nil, nil, engine.closest_distance, nil, nil
+            end
+
+            return engine.hits, engine.hit_count
         end,
     }
     env.Actor = {
@@ -262,6 +287,12 @@ local function new_harness(options)
             mod._logged_units[key] = true
             mod:info(text)
         end
+        env._safe_unit_box_radius = function(unit)
+            return engine.box_radius[unit] or 0
+        end
+        env._safe_unit_name = function(unit)
+            return unit.name or "unit"
+        end
     end
 
     env._safe_unit_outline_extension = function(unit)
@@ -273,14 +304,21 @@ local function new_harness(options)
     end
 
     if not options.with_helpers then
-        function mod:is_hud_target_hidden_by_geometry(camera_position, world_position, unit)
+        function mod:is_hud_target_hidden_by_geometry(camera_position, world_position, unit, ignore_radius)
             engine.occlusion_queries[#engine.occlusion_queries + 1] = {
                 camera_position = camera_position,
                 world_position = world_position,
                 unit = unit,
+                ignore_radius = ignore_radius,
             }
 
             return engine.occluded[unit] == true
+        end
+
+        function mod:describe_hud_target_line_of_sight(camera_position, world_position, unit, ignore_radius)
+            engine.sight_descriptions = (engine.sight_descriptions or 0) + 1
+
+            return "distance=4.00 radius=" .. tostring(ignore_radius)
         end
     end
 
@@ -693,12 +731,139 @@ test("the line-of-sight test hides a target behind another unit only, as the gam
     engine.hits = { { {}, 3.9, {}, { unit = target } }, { {}, 2, {}, { unit = wall } } }
     assert_equal(true, mod:is_hud_target_hidden_by_geometry(camera, position, target), "a wall in front did not hide it")
 
+    engine.hit_count = 1
+    assert_equal(false, mod:is_hud_target_hidden_by_geometry(camera, position, target),
+        "a hit past the count the engine returned hid it")
+    engine.hit_count = nil
+
     engine.hits = "not a hit list"
     assert_equal(false, mod:is_hud_target_hidden_by_geometry(camera, position, target), "a malformed result hid it")
 
     engine.hits = nil
     engine.raycast_error = true
     assert_equal(false, mod:is_hud_target_hidden_by_geometry(camera, position, target), "a failing raycast hid it")
+    assert_equal(0, engine.deprecated_raycasts, "the raycast name Darktide 1.14 deprecated was called")
+end)
+
+test("the dimming test asks the current raycast for the closest hit before the target", function()
+    local harness = new_harness({ with_helpers = true })
+    local engine = harness.engine
+    local mod = harness.mod
+    local camera = { x = 0, y = 0, z = 1.7 }
+    local position = { x = 4, y = 0, z = 1.7 }
+
+    assert_equal(false, mod:is_hud_world_position_occluded(camera, position), "nothing in the way dimmed it")
+    assert_equal("closest", engine.raycasts[1] and engine.raycasts[1].mode, "the ray does not ask for the closest hit")
+
+    engine.closest_distance = 2
+    assert_equal(true, mod:is_hud_world_position_occluded(camera, position), "a wall in front did not dim it")
+
+    engine.closest_distance = 3.98
+    assert_equal(false, mod:is_hud_world_position_occluded(camera, position), "the target's own surface dimmed it")
+    assert_equal(0, engine.deprecated_raycasts, "the raycast name Darktide 1.14 deprecated was called")
+end)
+
+-- In game, a barrel built into a pipe never got its outline back in plain sight: its anchor lies
+-- inside the pipe, whose collider belongs to the level, not to the barrel.
+test("a hit within the target's own radius before its anchor does not hide it", function()
+    local harness = new_harness({ with_helpers = true })
+    local engine = harness.engine
+    local mod = harness.mod
+    local target = new_unit(engine)
+    local pipe = new_unit(engine)
+    local camera = { x = 0, y = 0, z = 1.7 }
+    local position = { x = 4, y = 0, z = 1.7 }
+
+    engine.hits = { { {}, 3.6, {}, { unit = pipe } } }
+    assert_equal(true, mod:is_hud_target_hidden_by_geometry(camera, position, target),
+        "without a radius the pipe around the anchor did not hide it")
+    assert_equal(false, mod:is_hud_target_hidden_by_geometry(camera, position, target, 0.5),
+        "the pipe within the target's radius hid it")
+
+    engine.hits = { { {}, 3.6, {}, { unit = pipe } }, { {}, 2, {}, { unit = pipe } } }
+    assert_equal(true, mod:is_hud_target_hidden_by_geometry(camera, position, target, 0.5),
+        "a wall farther away than the target's radius did not hide it")
+end)
+
+test("an outline built into geometry tests its line of sight with its unit's bounding radius, read once", function()
+    local harness = new_harness({ settings = { nearby_highlight_visible_only = true } })
+    local barrel = new_unit(harness.engine)
+    local pickup = new_unit(harness.engine)
+
+    harness.engine.box_radius[barrel] = 0.8
+    harness.engine.box_radius[pickup] = 0.3
+    harness.env._mark_highlight_outline(barrel, COLOR, ANCHOR, false, true)
+    harness.env._mark_highlight_outline(pickup, COLOR, ANCHOR, false)
+    harness.env._sync_highlight_outlines()
+    harness.mod:update_highlight_outline_visibility({}, nil)
+
+    local radius_by_unit = {}
+
+    for _, query in ipairs(harness.engine.occlusion_queries) do
+        radius_by_unit[query.unit] = query.ignore_radius
+    end
+
+    assert_equal(0.8, radius_by_unit[barrel], "the test does not know the barrel's radius")
+    assert_equal(0, radius_by_unit[pickup], "a unit not built into geometry got a radius")
+
+    harness.engine.box_radius[barrel] = 0.1
+    harness.engine.occlusion_queries = {}
+    harness.env._mark_highlight_outline(barrel, COLOR, ANCHOR, false, true)
+    harness.env._sync_highlight_outlines()
+    harness.mod:update_highlight_outline_visibility({}, nil)
+
+    assert_equal(0.8, harness.engine.occlusion_queries[1].ignore_radius, "the radius was read again for a known outline")
+end)
+
+test("with debug logs on, the first test that hides an outline with a radius is described once", function()
+    local harness = new_harness({ settings = { nearby_highlight_visible_only = true, debug_mode = true } })
+    local barrel = new_unit(harness.engine, { name = "pipe_barrel" })
+    local pickup = new_unit(harness.engine)
+
+    harness.engine.box_radius[barrel] = 0.6
+    harness.engine.occluded[barrel] = true
+    harness.engine.occluded[pickup] = true
+    harness.env._mark_highlight_outline(barrel, COLOR, ANCHOR, false, true)
+    harness.env._mark_highlight_outline(pickup, COLOR, ANCHOR, false)
+    harness.env._sync_highlight_outlines()
+    harness.mod:update_highlight_outline_visibility({}, nil)
+    harness.mod:update_highlight_outline_visibility({}, nil)
+
+    assert_equal(1, harness.engine.sight_descriptions, "the hiding test was not described exactly once")
+    assert_equal("[Radar] outline sight | unit=pipe_barrel distance=4.00 radius=0.6", harness.engine.infos[1],
+        "the description does not name the unit and its test")
+
+    local quiet = new_harness({ settings = { nearby_highlight_visible_only = true } })
+    local quiet_barrel = new_unit(quiet.engine)
+
+    quiet.engine.box_radius[quiet_barrel] = 0.6
+    quiet.engine.occluded[quiet_barrel] = true
+    quiet.env._mark_highlight_outline(quiet_barrel, COLOR, ANCHOR, false, true)
+    quiet.env._sync_highlight_outlines()
+    quiet.mod:update_highlight_outline_visibility({}, nil)
+
+    assert_equal(nil, quiet.engine.sight_descriptions, "the test was described with debug logs off")
+end)
+
+test("a unit's bounding radius is the length of its half extents, capped, and 0 when unknown", function()
+    local harness = new_harness({ with_helpers = true })
+    local engine = harness.engine
+    local env = harness.env
+    local unit = new_unit(engine)
+    local pipe = new_unit(engine)
+
+    engine.box_extents[unit] = { x = 0.3, y = 0.4, z = 0 }
+    engine.box_extents[pipe] = { x = 4, y = 0.5, z = 0.5 }
+
+    assert_equal(0.5, env._safe_unit_box_radius(unit), "the radius of a barrel's box")
+    assert_equal(1, env._safe_unit_box_radius(pipe), "a long unit's radius is not capped")
+    assert_equal(0, env._safe_unit_box_radius(new_unit(engine)), "a unit without a box")
+
+    engine.alive[unit] = nil
+    assert_equal(0, env._safe_unit_box_radius(unit), "a dead unit")
+
+    engine.box_error = true
+    assert_equal(0, env._safe_unit_box_radius(pipe), "a refusing box call")
 end)
 
 test("a cinematic hides every outline", function()
@@ -1169,8 +1334,9 @@ test("a group set to outlines outlines its units, and a target without a unit ke
 
     mod._highlight_source_radar_targets = {
         { unit = ammo, kind = "pickup_ammo_small", position = ammo.position, distance_sq_3d = 1 },
-        { kind = "pickup_ammo_big", position = { x = 1, y = 1, z = 0 }, distance_sq_3d = 2, source = "smart_tag_system" },
-        { unit = plasteel, kind = "material_plasteel", position = plasteel.position, distance_sq_3d = 4 },
+        { kind = "pickup_ammo_big", position = { x = 1, y = 1, z = 0 }, distance_sq_3d = 2, tag_exempt = true },
+        { unit = plasteel, kind = "material_plasteel", position = plasteel.position, distance_sq_3d = 4,
+            meta = { marked_by_player_slot = 1 }, tag_exempt = false },
         { unit = barrel, kind = "hazard_explosive_barrel", position = barrel.position, distance_sq_3d = 9 },
         { unit = standing_barrel, kind = "hazard_explosive_barrel", position = standing_barrel.position,
             distance_sq_3d = 10 },

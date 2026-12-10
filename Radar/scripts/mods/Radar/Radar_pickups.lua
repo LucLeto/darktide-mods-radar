@@ -3,8 +3,8 @@
 -- pickup rules, then the mission objective, Expedition and live event item names, the live
 -- event and Martyr's Skull riddle interactables, and finally the mission objective
 -- interactables. It also scans chests, hazard barrels, destructible collectibles (Heretic
--- Idols and Dark Rites totems) and tagged medical crates and Stimm Supply crates, and retires
--- destroyed idols as soon as the game reports them.
+-- Idols and Dark Rites totems) and the deployed medical crates and Stimm Supply crates the
+-- smart tag system holds, and retires destroyed idols as soon as the game reports them.
 --
 -- Installer module, installed after `Radar_players.lua` into Radar's shared runtime
 -- environment (see `Radar.lua`). Contributes `_classify_interactee` (used by the tracking
@@ -683,6 +683,8 @@ return function(env)
             return
         end
 
+        local track_item_tags = mod:get_show_only_tagged_items()
+
         for unit, extension in pairs(smart_tag_map) do
             if _safe_unit_alive(unit) and extension then
                 local smart_tag_target_type = _safe_unit_smart_tag_target_type(unit)
@@ -696,6 +698,7 @@ return function(env)
                         smart_tag_target_type = smart_tag_target_type,
                         deployable_type = _safe_unit_deployable_type(unit),
                         unit_name = _safe_lower_string(_safe_unit_name(unit)),
+                        marked_by_player_slot = track_item_tags and _marked_by_player_slot_for_unit(unit) or nil,
                     })
                 end
             end

@@ -1834,6 +1834,39 @@ return {
                             },
                         },
                         {
+                            setting_id = "nearby_highlight_group",
+                            type = "group",
+                            sub_widgets = {
+                                {
+                                    setting_id = "highlight_distance",
+                                    type = "numeric",
+                                    default_value = 10,
+                                    range = { 5, 20 },
+                                    decimals_number = 0,
+                                    step_size_value = 1,
+                                },
+                                {
+                                    setting_id = "nearby_highlight_distance_text",
+                                    tooltip = "nearby_highlight_screen_distance_text_tooltip",
+                                    type = "checkbox",
+                                    default_value = false,
+                                },
+                                {
+                                    setting_id = "nearby_highlight_thickness",
+                                    type = "numeric",
+                                    default_value = 0,
+                                    range = { 0, 6 },
+                                    decimals_number = 0,
+                                    step_size_value = 1,
+                                },
+                                {
+                                    setting_id = "nearby_highlight_visible_only",
+                                    type = "checkbox",
+                                    default_value = false,
+                                },
+                            },
+                        },
+                        {
                             setting_id = "general_scale_group",
                             type = "group",
                             sub_widgets = {
@@ -2080,39 +2113,6 @@ return {
                                 },
                                 {
                                     setting_id = "strikemap_hatch_above",
-                                    type = "checkbox",
-                                    default_value = false,
-                                },
-                            },
-                        },
-                        {
-                            setting_id = "nearby_highlight_group",
-                            type = "group",
-                            sub_widgets = {
-                                {
-                                    setting_id = "highlight_distance",
-                                    type = "numeric",
-                                    default_value = 10,
-                                    range = { 5, 20 },
-                                    decimals_number = 0,
-                                    step_size_value = 1,
-                                },
-                                {
-                                    setting_id = "nearby_highlight_distance_text",
-                                    tooltip = "nearby_highlight_screen_distance_text_tooltip",
-                                    type = "checkbox",
-                                    default_value = false,
-                                },
-                                {
-                                    setting_id = "nearby_highlight_thickness",
-                                    type = "numeric",
-                                    default_value = 0,
-                                    range = { 0, 6 },
-                                    decimals_number = 0,
-                                    step_size_value = 1,
-                                },
-                                {
-                                    setting_id = "nearby_highlight_visible_only",
                                     type = "checkbox",
                                     default_value = false,
                                 },
