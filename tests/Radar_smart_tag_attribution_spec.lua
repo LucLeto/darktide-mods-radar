@@ -558,6 +558,113 @@ test("tagged only, a far tagged target stays at the radar's edge and an untagged
         "an untagged target is left out with both filters off")
 end)
 
+-- In game, turning Tagged items only off changed nothing for a tagged pickup: it stayed at the
+-- radar's edge and highlighted behind walls, as if the filter were still on.
+test("a tag keeps its target at the edge and highlighted behind walls only while its filter is on", function()
+    local harness = new_harness()
+    local mod = harness.mod
+    local tagged_enemy = harness:unit(RANGE + 60)
+    local far_tagged_item = harness:unit(RANGE + 30)
+    local near_tagged_item = harness:unit(3)
+
+    harness:tag(tagged_enemy, new_player(2))
+    harness:tag(far_tagged_item, new_player(1))
+    harness:tag(near_tagged_item, new_player(3))
+    harness:track(tagged_enemy, GUNNER, "unit_data_system")
+    harness:track(far_tagged_item, AMMO, "interactee_system")
+    harness:track(near_tagged_item, AMMO, "interactee_system")
+
+    mod:set("show_only_tagged_enemies", false)
+    mod:set("show_only_tagged_items", false)
+
+    local by_unit = harness:collect()
+
+    assert_nil(by_unit[tagged_enemy], "a far tagged enemy stayed at the edge with its filter off")
+    assert_nil(by_unit[far_tagged_item], "a far tagged item stayed at the edge with its filter off")
+    assert_equal(false, by_unit[near_tagged_item].tag_exempt,
+        "a tagged item is highlighted behind walls with its filter off")
+
+    mod:set("show_only_tagged_items", true)
+    by_unit = harness:collect()
+
+    assert_equal(true, by_unit[far_tagged_item] and by_unit[far_tagged_item].ignore_radar_range,
+        "turning the filter on did not keep the far tagged item at the edge")
+    assert_equal(true, by_unit[near_tagged_item].tag_exempt,
+        "turning the filter on did not highlight the tagged item behind walls")
+    assert_nil(by_unit[tagged_enemy], "the item filter kept a tagged enemy at the edge")
+
+    mod:set("show_only_tagged_items", false)
+    by_unit = harness:collect()
+
+    assert_nil(by_unit[far_tagged_item], "turning the filter off left the far tagged item at the edge")
+    assert_equal(false, by_unit[near_tagged_item].tag_exempt,
+        "turning the filter off left the tagged item highlighted behind walls")
+end)
+
+-- A deployed Medical Crate is found through the smart tag system, which once counted as a tag in
+-- itself: every crate passed Tagged items only and stayed at the edge until it was gone.
+test("a deployed crate counts as tagged only while a player has tagged it", function()
+    local harness = new_harness()
+    local mod = harness.mod
+    local crate = harness:unit(RANGE + 20)
+    local near_crate = harness:unit(5)
+
+    for _, unit in ipairs({ crate, near_crate }) do
+        mod._tracked_units[unit] = {
+            kind = "medical_crate_deployable",
+            source = "smart_tag_system",
+            position = unit.position,
+            meta = { smart_tag_target_type = "medical_crate_deployable" },
+            last_seen_t = 0,
+        }
+    end
+
+    mod:set("show_only_tagged_items", false)
+
+    local near_target = harness:collect()[near_crate]
+
+    assert_true(near_target ~= nil and not near_target.ignore_radar_range and not near_target.tag_exempt,
+        "an untagged deployed crate is not shown like any item with the filter off")
+
+    mod:set("show_only_tagged_items", true)
+
+    local by_unit = harness:collect()
+
+    assert_nil(by_unit[near_crate], "an untagged deployed crate inside the range passed Tagged items only")
+    assert_nil(by_unit[crate], "an untagged deployed crate passed Tagged items only")
+
+    harness:tag(crate, new_player(2))
+    harness:track(crate, "medical_crate_deployable", "smart_tag_system")
+
+    local target = harness:collect()[crate]
+
+    assert_equal(true, target and target.ignore_radar_range, "a tagged deployed crate is not kept at the edge")
+    assert_equal(true, target.tag_exempt, "a tagged deployed crate is not highlighted behind walls")
+end)
+
+-- No tag filter covers the Expedition's loot converter, which a player can tag as an
+-- interactable, nor a point of interest marked on the Expedition map; their mark keeps them at
+-- the edge whatever the filters say, as before.
+test("a mark on a kind no tag filter covers keeps it at the edge with both filters off", function()
+    local harness = new_harness()
+    local mod = harness.mod
+    local converter = harness:unit(RANGE + 25)
+
+    -- As the Expedition module answers it.
+    harness.env._is_expedition_marker_kind = function(kind)
+        return kind == "expedition_loot_converter"
+    end
+    harness:tag(converter, new_player(2))
+    harness:track(converter, "expedition_loot_converter", "interactee_system")
+    mod:set("show_only_tagged_enemies", false)
+    mod:set("show_only_tagged_items", false)
+
+    local target = harness:collect()[converter]
+
+    assert_equal(true, target and target.ignore_radar_range, "a tagged loot converter left the radar's edge")
+    assert_equal(false, target.tag_exempt, "a mark no filter covers shows its target through walls")
+end)
+
 local failures = {}
 
 for i = 1, #tests do

@@ -1206,13 +1206,11 @@ return function(env)
         return true
     end
 
-    --- Returns whether a player has tagged a target, as a smart tag target or through its tag attribution.
+    --- Returns whether a player has tagged a target, read from the tagging player its scan recorded.
+    -- A deployed crate found through the smart tag system is no tag in itself; its scan records
+    -- the tagging player like any other.
     -- treturn: bool
-    local function _target_has_explicit_tag(source, meta)
-        if source == "smart_tag_system" then
-            return true
-        end
-
+    local function _target_has_explicit_tag(meta)
         return meta ~= nil and meta.marked_by_player_slot ~= nil
     end
 
@@ -1290,13 +1288,13 @@ return function(env)
     --- Applies the "only tagged enemies" and "only tagged items" options to a target.
     -- Ability-outlined enemies pass the enemy filter too.
     -- treturn: bool
-    local function _passes_tag_visibility_filter(kind, source, meta, only_tagged_enemies, only_tagged_items)
+    local function _passes_tag_visibility_filter(kind, meta, only_tagged_enemies, only_tagged_items)
         if only_tagged_enemies and _is_enemy_kind(kind) then
-            return _target_has_explicit_tag(source, meta) or _target_has_ability_outline_mark(meta)
+            return _target_has_explicit_tag(meta) or _target_has_ability_outline_mark(meta)
         end
 
         if only_tagged_items and _is_item_kind(kind) then
-            return _target_has_explicit_tag(source, meta)
+            return _target_has_explicit_tag(meta)
         end
 
         return true
@@ -2266,7 +2264,8 @@ return function(env)
         -- pinning an enemy and the enemy it pins; every other target, reusing a pooled table, has
         -- its heading cleared. Likewise an enemy whose category shows threat awareness takes the
         -- threat state the last pass read for it, if any, and every other target none, and a
-        -- barrel takes the end of its running fuse, which makes its marker flash.
+        -- barrel takes the end of its running fuse, which makes its marker flash. `tag_exempt`
+        -- says whether a tag keeps the target at the edge and highlighted behind walls.
         -- param: unit unit handle, or the point id
         -- tab: data tracked entry
         local function append_target(unit, data)
@@ -2274,7 +2273,7 @@ return function(env)
             local kind = data and data.kind
             local source = data and data.source
             local meta = data and data.meta
-            local explicitly_tagged_target = _target_has_explicit_tag(source, meta)
+            local explicitly_tagged_target = _target_has_explicit_tag(meta)
             local ability_marked_enemy = show_ability_marked_enemies
                 and _is_enemy_kind(kind)
                 and _target_has_ability_outline_mark(meta)
@@ -2297,7 +2296,7 @@ return function(env)
                 return
             end
 
-            if not _passes_tag_visibility_filter(kind, source, meta, only_tagged_enemies, only_tagged_items) then
+            if not _passes_tag_visibility_filter(kind, meta, only_tagged_enemies, only_tagged_items) then
                 return
             end
 
@@ -2321,22 +2320,27 @@ return function(env)
             local infinite_range = _cached_infinite_radar_range(kind)
             local ignore_range = infinite_range or _cached_ignore_radar_range(kind)
 
-            if explicitly_tagged_target or ability_marked_enemy then
+            if ability_marked_enemy then
                 ignore_range = true
             end
 
             -- A mastiff on its target stays on the radar however far away, so the enemy it pins,
-            -- often one an attack order tagged and so kept at the edge, never shows the marker it
+            -- often kept at the edge by its attack order's tag or outline, never shows the marker it
             -- cleared for the mastiff without the mastiff drawn over it.
             if companion_action_active and kind == "player_companion_dog" then
                 ignore_range = true
             end
 
-            if only_tagged_enemies and _is_enemy_kind(kind) and explicitly_tagged_target then
-                ignore_range = true
-            end
+            -- A tag keeps its target at the radar's edge, and highlighted behind walls, only while
+            -- the "Tagged ... only" filter of its kind is on. A player's mark on a kind no such
+            -- filter covers, such as an Expedition point of interest, keeps it at the edge always.
+            local tag_exempt = explicitly_tagged_target
+                and ((only_tagged_enemies and _is_enemy_kind(kind)) or (only_tagged_items and _is_item_kind(kind)))
+                or false
 
-            if only_tagged_items and _is_item_kind(kind) and explicitly_tagged_target then
+            if tag_exempt then
+                ignore_range = true
+            elseif explicitly_tagged_target and not _is_enemy_kind(kind) and not _is_item_kind(kind) then
                 ignore_range = true
             end
 
@@ -2445,6 +2449,7 @@ return function(env)
             target.vertical_delta = vertical_delta
             target.vertical_state = vertical_state
             target.ignore_radar_range = ignore_range
+            target.tag_exempt = tag_exempt
             target.render_layer = render_layer
             target.selection_priority = selection_priority
             target.disabled_by_mastiff = disabled_by_mastiff

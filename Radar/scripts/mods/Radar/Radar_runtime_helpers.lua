@@ -37,12 +37,15 @@ return function(env)
     local math_floor = math.floor
     local math_huge = math.huge
     local math_max = math.max
+    local math_min = math.min
     local math_rad = math.rad
     local math_sqrt = math.sqrt
     local math_tan = math.tan
     local string_len = string.len
+    local string_format = string.format
     local string_lower = string.lower
     local string_sub = string.sub
+    local table_concat = table.concat
 
     local table_clear = table.clear or function(t)
         for k in pairs(t) do
@@ -72,7 +75,17 @@ return function(env)
     -- ones the game's world markers use to test their own line of sight.
     local HUD_LINE_OF_SIGHT_FILTER = "filter_interactable_line_of_sight_marker_check"
     local HUD_LINE_OF_SIGHT_RAYCAST_MODE = "all"
+    local HUD_LINE_OF_SIGHT_HIT_DISTANCE_INDEX = 2
     local HUD_LINE_OF_SIGHT_HIT_ACTOR_INDEX = 4
+    --- Largest bounding radius, in metres, within which a hit before a highlighted unit counts as the unit.
+    local HUD_TARGET_BOX_RADIUS_MAX = 1
+    --- Kinds whose highlight anchor can lie inside level geometry they are built into: hazard
+    -- barrels anchor on their explosion node, which in a barrel built into a pipe sits inside the
+    -- pipe. Their outlines ignore hits within the unit's bounding radius before the anchor.
+    local HIGHLIGHT_SIGHT_RADIUS_KINDS = {
+        hazard_explosive_barrel = true,
+        hazard_fire_barrel = true,
+    }
     --- Default radar placement, nudge step and the corners the radar position can be anchored to.
     DEFAULT_RADAR_POS_X = 40
     DEFAULT_RADAR_POS_Y = 220
@@ -2440,9 +2453,9 @@ return function(env)
     -- treturn: bool
     function mod:is_hud_world_position_occluded(camera_position, world_position)
         local physics_world = _safe_hud_physics_world()
-        local immediate_raycast = PhysicsWorld and PhysicsWorld.immediate_raycast
+        local raycast = PhysicsWorld and PhysicsWorld.raycast
 
-        if not physics_world or not immediate_raycast then
+        if not physics_world or not raycast then
             return false
         end
 
@@ -2461,7 +2474,7 @@ return function(env)
 
         for i = 1, HUD_OCCLUSION_RAYCAST_FILTER_COUNT do
             local ok, a, b, c, d = pcall(
-                immediate_raycast,
+                raycast,
                 physics_world,
                 origin,
                 direction,
@@ -2483,21 +2496,19 @@ return function(env)
         return false
     end
 
-    --- Returns whether level geometry hides a target unit from the camera.
-    -- Decided the way the game decides it for its own interaction markers, with one ray from the
-    -- camera to the position through the game's marker line-of-sight filter that collects every
-    -- hit; any hit on another unit than the target hides it. The target's own collider therefore
-    -- never hides it, and neither does the player's own character. Any failure counts as visible.
+    --- Casts the line-of-sight ray from the camera to a position, collecting every hit.
+    -- The filter, the mode and the hit layout are the ones the game's world markers use.
     -- tab: camera_position camera position
     -- tab: world_position target position
-    -- ?Unit: unit target unit, whose own collider is ignored
-    -- treturn: bool
-    function mod:is_hud_target_hidden_by_geometry(camera_position, world_position, unit)
+    -- treturn: ?tab hits, nil when no ray could be cast
+    -- treturn: ?number number of hits the engine reports
+    -- treturn: ?number length of the ray
+    local function _cast_hud_line_of_sight(camera_position, world_position)
         local physics_world = _safe_hud_physics_world()
-        local immediate_raycast = PhysicsWorld and PhysicsWorld.immediate_raycast
+        local raycast = PhysicsWorld and PhysicsWorld.raycast
 
-        if not physics_world or not immediate_raycast then
-            return false
+        if not physics_world or not raycast then
+            return nil
         end
 
         local dx = world_position.x - camera_position.x
@@ -2506,11 +2517,11 @@ return function(env)
         local distance = math_sqrt(dx * dx + dy * dy + dz * dz)
 
         if not _is_finite_number(distance) or distance <= HUD_OCCLUSION_EPSILON then
-            return false
+            return nil
         end
 
-        local ok, hits = pcall(
-            immediate_raycast,
+        local ok, hits, hit_count = pcall(
+            raycast,
             physics_world,
             Vector3(camera_position.x, camera_position.y, camera_position.z),
             Vector3(dx / distance, dy / distance, dz / distance),
@@ -2523,19 +2534,82 @@ return function(env)
         )
 
         if not ok or type(hits) ~= "table" then
+            return nil
+        end
+
+        return hits, type(hit_count) == "number" and hit_count or #hits, distance
+    end
+
+    --- Returns whether level geometry hides a target unit from the camera.
+    -- Decided the way the game decides it for its own interaction markers, with one ray from the
+    -- camera to the position through the game's marker line-of-sight filter that collects every
+    -- hit; any hit on another unit than the target hides it. The target's own collider therefore
+    -- never hides it, and neither does the player's own character. A hit within `ignore_radius`
+    -- of the position counts as the target too, for a target built into level geometry whose
+    -- position lies inside that geometry. Any failure counts as visible.
+    -- tab: camera_position camera position
+    -- tab: world_position target position
+    -- ?Unit: unit target unit, whose own collider is ignored
+    -- ?number: ignore_radius metres before the position in which hits are ignored, 0 when nil
+    -- treturn: bool
+    function mod:is_hud_target_hidden_by_geometry(camera_position, world_position, unit, ignore_radius)
+        local hits, hit_count, distance = _cast_hud_line_of_sight(camera_position, world_position)
+
+        if not hits then
             return false
         end
 
-        for i = 1, #hits do
-            local hit = hits[i]
-            local actor = type(hit) == "table" and hit[HUD_LINE_OF_SIGHT_HIT_ACTOR_INDEX] or nil
+        local blocking_distance = distance - (ignore_radius or 0)
 
-            if actor ~= nil and _safe_actor_unit(actor) ~= unit then
-                return true
+        for i = 1, hit_count do
+            local hit = hits[i]
+
+            if type(hit) == "table" then
+                local actor = hit[HUD_LINE_OF_SIGHT_HIT_ACTOR_INDEX]
+                local hit_distance = hit[HUD_LINE_OF_SIGHT_HIT_DISTANCE_INDEX]
+
+                if actor ~= nil
+                    and (type(hit_distance) ~= "number" or hit_distance < blocking_distance)
+                    and _safe_actor_unit(actor) ~= unit then
+                    return true
+                end
             end
         end
 
         return false
+    end
+
+    --- Describes the line-of-sight test of a target for debug output.
+    -- Lists the ray's length, the radius it ignores and every hit with its distance and the unit
+    -- it struck, `self` for the target. Builds strings, so it is for a one-time log line only.
+    -- tab: camera_position camera position
+    -- tab: world_position target position
+    -- ?Unit: unit target unit
+    -- ?number: ignore_radius metres before the position in which hits are ignored
+    -- treturn: string
+    function mod:describe_hud_target_line_of_sight(camera_position, world_position, unit, ignore_radius)
+        local hits, hit_count, distance = _cast_hud_line_of_sight(camera_position, world_position)
+
+        if not hits then
+            return "no ray"
+        end
+
+        local parts = { string_format("distance=%.2f radius=%.2f", distance, ignore_radius or 0) }
+
+        for i = 1, hit_count do
+            local hit = hits[i]
+
+            if type(hit) == "table" then
+                local actor = hit[HUD_LINE_OF_SIGHT_HIT_ACTOR_INDEX]
+                local hit_unit = actor ~= nil and _safe_actor_unit(actor) or nil
+                local hit_distance = tonumber(hit[HUD_LINE_OF_SIGHT_HIT_DISTANCE_INDEX]) or -1
+
+                parts[#parts + 1] = string_format("hit=%.2f:%s", hit_distance,
+                    hit_unit == unit and "self" or _safe_unit_name(hit_unit))
+            end
+        end
+
+        return table_concat(parts, " ")
     end
 
     --- Builds the camera data needed to project world positions onto the HUD for one frame.
@@ -2796,6 +2870,38 @@ return function(env)
         return _copy_vector3(center)
     end
 
+    --- Returns the radius of the sphere around a unit's bounding box, at most `HUD_TARGET_BOX_RADIUS_MAX` metres.
+    -- An engine call, for setup rather than every frame.
+    -- !Unit: unit unit handle
+    -- treturn: number 0 when the box cannot be read
+    function _safe_unit_box_radius(unit)
+        if not _safe_unit_alive(unit) then
+            return 0
+        end
+
+        local unit_api = Unit
+        local box = unit_api and unit_api.box
+        local length = Vector3 and Vector3.length
+
+        if not box or not length then
+            return 0
+        end
+
+        local ok_box, _, half_extents = pcall(box, unit)
+
+        if not ok_box or half_extents == nil then
+            return 0
+        end
+
+        local ok_length, radius = pcall(length, half_extents)
+
+        if not ok_length or not _is_finite_number(radius) or radius <= 0 then
+            return 0
+        end
+
+        return math_min(radius, HUD_TARGET_BOX_RADIUS_MAX)
+    end
+
     --- Returns where a highlight bracket is placed when the game draws no interaction marker for the unit.
     -- For a scan target that is always the case. The anchor position only feeds the occlusion
     -- test on the path where the game's marker exists; it never positions the bracket. A hazard
@@ -2895,8 +3001,8 @@ return function(env)
     -- belong to a settings group with highlights enabled and are not of an excluded kind; without
     -- a usable Radar player there are none. Each entry carries the anchor and
     -- fallback positions, the highlight colour (following the marker's puzzle state colour), the
-    -- colour used while occluded and whether a player has tagged the target. The output list is
-    -- reused between frames. A target of a group set to outlines is handed to
+    -- colour used while occluded and whether a tag shows the target through walls (`tag_exempt`).
+    -- The output list is reused between frames. A target of a group set to outlines is handed to
     -- `_mark_highlight_outline` instead and gets no entry, unless its unit cannot be outlined;
     -- then it keeps its bracket. A growth tentacle's outline goes on every eye still standing
     -- (`_growth_tentacle_eyes`), not only on the one carrying its marker, and a destroy target's
@@ -2989,12 +3095,10 @@ return function(env)
                         -- view or behind level geometry.
                         local color_kind = marker_color_kind(mod, kind, target.meta)
                         local color = screen_highlight_color_for_kind(color_kind)
-                        local meta = target.meta
-                        -- The tag test tracking applies for "Tagged items only"
-                        -- (`_target_has_explicit_tag`); a tagged target is still
-                        -- highlighted behind walls while only visible ones are.
-                        local tagged = target.source == "smart_tag_system"
-                            or (meta ~= nil and meta.marked_by_player_slot ~= nil)
+                        -- A tagged target is highlighted behind walls while only
+                        -- visible ones are, as long as its "Tagged ... only" filter
+                        -- is on; tracking decides that as `tag_exempt`.
+                        local tagged = target.tag_exempt == true
                         local fallback_world_position = screen_highlight_projection_fallback_position(target)
                         local outline_unit = target.unit
                         local outline_anchor = fallback_world_position
@@ -3012,7 +3116,8 @@ return function(env)
 
                         local outlined = mode == "outline" and color ~= nil and fallback_world_position ~= nil
                             and mark_highlight_outline ~= nil
-                            and mark_highlight_outline(outline_unit, color, outline_anchor, tagged)
+                            and mark_highlight_outline(outline_unit, color, outline_anchor, tagged,
+                                HIGHLIGHT_SIGHT_RADIUS_KINDS[kind] == true)
 
                         -- A growth tentacle is one radar marker on one of its eyes;
                         -- its outline goes on every eye still standing, each tested

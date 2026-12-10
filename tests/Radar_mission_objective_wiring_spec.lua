@@ -1772,6 +1772,7 @@ end
 
 -- Every crate carries the medical crate tag target type; only the resource it was spawned from
 -- tells a Stimm Supply apart, and a crate whose resource cannot be read stays a medical crate.
+-- While Tagged items only is on, each crate records the player who tagged it, like any item.
 local stimm_unit_data_by_unit = {
     stimm_supply = { smart_tag_target_type = "medical_crate_deployable", unit_name = STIMM_UNIT_NAME },
     medical_crate = { smart_tag_target_type = "medical_crate_deployable", unit_name = MEDICAL_CRATE_UNIT_NAME },
@@ -1779,6 +1780,7 @@ local stimm_unit_data_by_unit = {
     tagged_enemy = { smart_tag_target_type = "breed", unit_name = STIMM_UNIT_NAME },
 }
 local stimm_tracked_kind_by_unit = {}
+local stimm_tracked_tagger_by_unit = {}
 local pickups_env = setmetatable({ mod = mod }, { __index = env })
 
 assert(loadfile("Radar/scripts/mods/Radar/Radar_pickups.lua"))()(pickups_env)
@@ -1793,8 +1795,17 @@ end
 pickups_env._safe_unit_alive = function()
     return true
 end
-pickups_env._track_unit = function(unit, kind)
+pickups_env._track_unit = function(unit, kind, source, meta)
     stimm_tracked_kind_by_unit[unit] = kind
+    stimm_tracked_tagger_by_unit[unit] = meta and meta.marked_by_player_slot or false
+end
+pickups_env._marked_by_player_slot_for_unit = function(unit)
+    return unit == "medical_crate" and 3 or nil
+end
+local stimm_only_tagged_items = true
+
+function mod:get_show_only_tagged_items()
+    return stimm_only_tagged_items
 end
 env.Unit = {
     has_data = function(unit, field_name)
@@ -1806,10 +1817,20 @@ env.Unit = {
 }
 
 pickups_env._scan_smart_tag_targets()
+
+local stimm_tagger_with_filter = stimm_tracked_tagger_by_unit.medical_crate
+
+stimm_only_tagged_items = false
+pickups_env._scan_smart_tag_targets()
 env.Unit = nil
+mod.get_show_only_tagged_items = nil
 
 check(stimm_tracked_kind_by_unit.stimm_supply == STIMM_KIND,
     "a Stimm Supply crate is tracked as " .. tostring(stimm_tracked_kind_by_unit.stimm_supply))
+check(stimm_tagger_with_filter == 3 and stimm_tracked_tagger_by_unit.stimm_supply == false,
+    "a deployed crate does not record the player who tagged it under Tagged items only")
+check(stimm_tracked_tagger_by_unit.medical_crate == false,
+    "a deployed crate looks up its tagger while Tagged items only is off")
 check(stimm_tracked_kind_by_unit.medical_crate == "medical_crate_deployable",
     "a Medical Crate is tracked as " .. tostring(stimm_tracked_kind_by_unit.medical_crate))
 check(stimm_tracked_kind_by_unit.unnamed_crate == "medical_crate_deployable",

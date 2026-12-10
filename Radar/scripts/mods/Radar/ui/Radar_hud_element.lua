@@ -4008,8 +4008,8 @@ end
 -- A bracket sits on the game's own interaction marker when it draws one, otherwise on the
 -- projected fallback position; it is dimmed while level geometry hides the target, or left
 -- out together with its distance text while only visible targets are highlighted, unless a
--- player has tagged the target. In that mode the nearby highlight outlines are shown and hidden
--- by line of sight here as well, every frame.
+-- tag shows the target through walls (`tag_exempt`). In that mode the nearby highlight outlines
+-- are shown and hidden by line of sight here as well, every frame.
 -- tab: self HUD element
 -- tab: ui_renderer active UI renderer
 -- ?tab: snapshot radar snapshot
