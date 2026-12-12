@@ -313,10 +313,10 @@ Markers always keep their real positions; Radar never moves them onto the floor.
 In a mission with the **Pox Gas** condition, alone or combined with another one, Radar reads the mission gas the game cycles through the level and shows it in two ways. Each has its own setting in the **Hazards** tab, on by default, and neither needs a map geometry source.
 
 <p>
-  <img src="doc/img/radar_pox_gas.gif" width="320" alt="A square radar inside a faint Pox Gas zone that turns full green as its gas starts, while the indicator at the lower right changes between red and yellow, turns green, and turns white outside the gas" />
+  <img src="doc/img/radar_pox_gas.gif" width="320" alt="A square radar with map geometry inside a Pox Gas zone that shows faint while its gas warns and, on your floor, turns full green once it hurts, while the indicator at the lower right goes from yellow to red and yellow, ever faster, with a short white blink, then green, and white once you are out of the gas" />
 </p>
 
-Standing in a gas zone while its gas builds up, on a square radar without map geometry and with the default colors: the zone around you is faint while its gas warns and turns full green once the gas hurts. The indicator at the radar's lower right changes between red and yellow, ever faster, turns green with the gas, and turns white again once you are out of it.
+Walking through a gas zone while its gas builds up, on a square radar with **Live scan** map geometry, an opaque background and the default Pox Gas colors. In the zone with its gas off, the indicator at the radar's lower right is yellow. Once the gas warns, the zone shows faint and the indicator changes between red and yellow, once a second at first and ever faster. As you drop to the zone's lower layer, Radar's check finds you outside the gas for half a second and the indicator turns white. Once the gas hurts, the indicator turns green and the zone on your floor full green, while its part on the floor above stays faint, as other floors do. The indicator turns white again once you are out of the gas.
 
 **The hazard indicator** (**Pox Gas indicator**) is an icon just outside the radar's border: the coral of the Pox Gas condition in the frame the game draws around its objective markers. It is shown for the whole mission, also while no gas is near, and tells like a traffic light where you stand:
 
