@@ -2306,7 +2306,7 @@ Optional, never required:
 - Darktide 1.14.0 keeps up to four tags on one enemy, such as a Veteran's tag next to a companion's attack order, and removed the single-tag query Radar read the tagging player from. Radar now reads the unit's tag list: the first tag decides, as it does for the game's own tag prompt, and a tag whose player's unit is gone is passed over. Items still carry one tag.
 - Darktide 1.14.0 split the Expedition game mode's logic object into handlers. Radar now reads the Voltaic Storm strikes from the game mode's environmental modifier handler, a dropped Tech-Remnant pile's amount from its loot handler, the active sanctuary from its active safe zone section, and each section's navmesh from the level spawner the Expedition mechanism holds. Only the host knows the amount of a dropped pile, and Fatshark's servers host every Expedition, so the amount shows only in a session your own game hosts.
 - Darktide 1.14.0 renamed the outline of a companion's attack order, which the game puts on an enemy you send a Cyber Mastiff or Servo Skull after, from `adamant_smart_tag` to `companion_order_target`. **Ability-marked enemies** looks for the new name, so such an enemy counts again.
-- Marker previews in this readme were generated from the included template assets and documentation images so the legend matches the mod's configured presentations as closely as possible.
+- Most marker previews in this readme show the markers as Radar draws them at 1440p with its default colors: captured in game, or drawn from the game's own art with Radar's sizes. The rest were generated from the included template assets so the legend matches the mod's configured presentations as closely as possible.
 
 ## Credits
 
