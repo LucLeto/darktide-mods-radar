@@ -1080,6 +1080,10 @@ Display style example for boss and enemy markers:
 
 Left: **Icon only**. Right: **Marked icon**.
 
+**Marked icon** adds brackets around the marker. The filled disc behind the icon belongs to both styles; every enemy but the bosses and hordes has one.
+
+To show the icons without the disc, set the **A** channel of **Enemy background color** under **Global enemy settings** to **0**. It applies to all of these enemies at once. With [threat awareness](#enemy-threat-awareness) on, their backplates take the same color, so they turn transparent too and only the frame stays around the icon.
+
 ### Horde Enemies
 
 | Preview | Marker | Notes |
@@ -1445,7 +1449,7 @@ Color pickers are placed with the setting they affect. A color that belongs to a
 | --- | --- |
 | Radar Colors | Radar background, outline, guides, Auspex layers, marker text, vertical arrows, and overview legend indicators |
 | Marker icon colors | Pickup, objective, expedition, event, enemy, and other icon-mode marker colors |
-| Marker background colors | Marked enemy and boss background or bracket colors where applicable |
+| Marker background colors | The disc behind every enemy icon but the bosses and hordes, in both display styles, and the enemy and boss bracket colors |
 | Threat awareness colors | The neutral and targeting frame, backplate and acquisition flash colors every enemy category with threat awareness shares |
 | Nearby highlight colors | Per-marker highlight colors for marker groups that support nearby screen-space highlights |
 
@@ -1520,7 +1524,8 @@ The remaining formerly white pickup icons were recolored so marker families read
 | --- | --- | --- |
 | `content/ui/materials/icons/player_states/lugged` | Data Reliquary, Power Cell, Cryonic Rod, Moebian Pox Zetaphyte-13 Sample, Vacuum Capsule, Special Issue Ammo, Prismata Crystal Repository, Martyr's Skull Power Cell | `(255, 192, 160, 0)`, `(255, 0, 200, 200)`, `(255, 180, 220, 255)`, `(255, 150, 190, 60)`, `(255, 80, 85, 90)`, `(255, 95, 125, 70)`, `(255, 255, 70, 90)`, `(255, 255, 140, 0)` |
 | `party_syringe` family | Concentration, Med, Combat, Celerity Stimms | `(255, 230, 192, 13)`, `(255, 38, 205, 26)`, `(255, 205, 51, 26)`, `(255, 0, 127, 218)` |
-| Enemy marked backgrounds and brackets | Marked enemy presentations, including bosses and per-enemy radar markers | `(220, 255, 0, 0)` |
+| Enemy backgrounds and boss brackets | The disc behind every enemy icon but the bosses and hordes, in both display styles, and the brackets of marked bosses | `(220, 255, 0, 0)` |
+| Enemy brackets | The brackets of every other marked enemy | `(180, 255, 0, 0)` |
 | `content/ui/materials/icons/item_types/devices` | Mortis Relic | `(255, 110, 95, 125)` |
 | `content/ui/materials/hud/interactions/icons/barrel_explosive` | Promethium Barrel, Explosive Barrel, Fire Barrel | `(255, 255, 110, 0)`, `(255, 205, 156, 77)`, `(255, 255, 110, 0)` |
 | `content/ui/materials/icons/circumstances/live_event_01` | Holy Relics icon mode | `(255, 192, 160, 0)` |
