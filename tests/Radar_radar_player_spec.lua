@@ -846,6 +846,26 @@ test("the HUD element is registered for the alive group, which spectator HUDs ch
     assert_nil(groups.dead, "the dead group")
 end)
 
+test("the radar stays visible in an Expedition danger zone, whose group the HUD checks before dead and alive", function()
+    local harness = new_harness()
+    local mod = harness.mod
+    local visibility_groups = harness.captured.hud_elements[1].visibility_groups
+    local registered = false
+
+    for i = 1, #visibility_groups do
+        registered = registered or visibility_groups[i] == "player_in_danger_zone"
+    end
+
+    assert_true(registered, "the danger zone group")
+
+    harness:update()
+    assert_true(mod:should_draw_radar(), "alive in the zone")
+
+    harness.local_unit.state = "dead"
+    harness:update()
+    assert_equal(false, mod:should_draw_radar(), "dead in the zone")
+end)
+
 test("a spectated teammate's ability name comes from their synced equipped abilities", function()
     local harness = new_harness()
     local raised = 0
