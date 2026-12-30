@@ -131,23 +131,6 @@ local _last_failure_message = nil
 -- Placement
 -- ----------------------------------------------------------------------------
 
---- Returns the size of the UI coordinate space for the current resolution.
--- treturn: number width
--- treturn: number height
-local function _ui_space_size()
-    local resolution_lookup = RESOLUTION_LOOKUP
-    local width = resolution_lookup and resolution_lookup.width
-    local height = resolution_lookup and resolution_lookup.height
-
-    if not width or not height then
-        return 1920, 1080
-    end
-
-    local inverse_scale = resolution_lookup.inverse_scale or 1
-
-    return width * inverse_scale, height * inverse_scale
-end
-
 --- Returns the indicator size for a radar size.
 -- number: radar_size radar size in UI pixels
 -- treturn: int even size in UI pixels
@@ -313,7 +296,7 @@ end
 local function _placed_corner(x, y, size, is_circle, angle, half, boxes, box_count)
     local placement = _placement
     local kept_boxes = placement.boxes
-    local ui_width, ui_height = _ui_space_size()
+    local ui_width, ui_height = mod:get_ui_space_size()
     local same = placement.x == x and placement.y == y and placement.size == size
         and placement.is_circle == is_circle and placement.angle == angle and placement.half == half
         and placement.ui_width == ui_width and placement.ui_height == ui_height
