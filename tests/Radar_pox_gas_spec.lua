@@ -2100,6 +2100,12 @@ local function new_indicator(options)
         harness.lines[#harness.lines + 1] = message
     end
 
+    function mod:get_ui_space_size()
+        local screen = harness.resolution
+
+        return screen.width * screen.inverse_scale, screen.height * screen.inverse_scale
+    end
+
     if options.color_method ~= false then
         function mod:get_radar_color(prefix, fallback)
             if not options.plain then
@@ -2146,7 +2152,6 @@ local function new_indicator(options)
     end
 
     local env = setmetatable({
-        RESOLUTION_LOOKUP = harness.resolution,
         get_mod = function(name)
             assert(name == "Radar", "another mod was asked for")
 
@@ -2909,10 +2914,6 @@ test("the indicator is placed again only when something its place depends on cha
         place()
         assert_equal(placed, harness.calls.sin, "the indicator was placed twice for " .. change.name)
     end
-
-    -- A game without a resolution table is taken as 1920 by 1080.
-    harness.env.RESOLUTION_LOOKUP = nil
-    assert_equal(3, #harness.draw(1, 400, 300, 300), "textures without a resolution table")
 end)
 
 test("a failing draw pauses the indicator and tries again", function()

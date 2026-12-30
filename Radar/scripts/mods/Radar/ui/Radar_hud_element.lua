@@ -1143,20 +1143,6 @@ local function _is_finite_number(v)
     return type(v) == "number" and v == v and v ~= math_huge and v ~= -math_huge
 end
 
---- Returns the size of the UI coordinate space for the current resolution.
-local function _ui_space_size()
-    local width = 1920.0
-    local height = 1080.0
-
-    if RESOLUTION_LOOKUP and RESOLUTION_LOOKUP.width and RESOLUTION_LOOKUP.height then
-        local inverse_scale = RESOLUTION_LOOKUP.inverse_scale or 1
-        width = RESOLUTION_LOOKUP.width * inverse_scale
-        height = RESOLUTION_LOOKUP.height * inverse_scale
-    end
-
-    return width, height
-end
-
 --- Resizes the element's full-screen scenegraph node to the current UI space.
 -- tab: self HUD element
 local function _sync_screen_scenegraph(self)
@@ -1167,7 +1153,7 @@ local function _sync_screen_scenegraph(self)
         return
     end
 
-    local width, height = _ui_space_size()
+    local width, height = mod:get_ui_space_size()
     width = math_max(1, math_floor(width + 0.5))
     height = math_max(1, math_floor(height + 0.5))
 
@@ -1671,6 +1657,8 @@ local function _marker_value_font_size(icon_size, digits)
 end
 
 --- Draws a short text next to a marker.
+-- `UIRenderer.draw_text` scales the place and the box but not the font size, so the size handed on is
+-- multiplied by the render scale, as the game's own text pass does.
 -- Anchors are `bottom_right` (default, moved aside for a vertical arrow), `top_right`,
 -- `top_center` and `bottom_center`.
 -- tab: ui_renderer active UI renderer
@@ -1771,7 +1759,7 @@ local function _draw_marker_value_text(ui_renderer, value_text, x, y, z, icon_si
     UIRenderer_draw_text(
         ui_renderer,
         value_text,
-        font_size,
+        math_max(font_size * ui_renderer.scale, 1),
         MARKER_VALUE_TEXT_STYLE.font_type,
         Vector3(position[1], position[2], position[3]),
         size,
@@ -1804,7 +1792,7 @@ local function _overview_scale_text_box_size(scale_text, font_size)
     return width, height
 end
 
---- Draws a legend text centred on a point.
+--- Draws a legend text centred on a point, its font size scaled like a marker's text.
 -- treturn: number box width
 -- treturn: number box height
 local function _draw_overview_scale_text(ui_renderer, scale_text, center_x, center_y, z, font_size, text_color)
@@ -1834,7 +1822,7 @@ local function _draw_overview_scale_text(ui_renderer, scale_text, center_x, cent
     UIRenderer_draw_text(
         ui_renderer,
         scale_text,
-        font_size,
+        math_max(font_size * ui_renderer.scale, 1),
         OVERVIEW_SCALE_TEXT_STYLE.font_type,
         Vector3(position[1], position[2], position[3]),
         size,
@@ -4612,7 +4600,7 @@ local function _draw_internal(self, ui_renderer, snapshot, t, profile_mark)
         local box_width = icon_size + gap + text_width
         local box_height = math_max(icon_size, text_height)
         local outside_gap = math_max(8, math_floor(font_size * 0.55 + 0.5))
-        local ui_width, ui_height = _ui_space_size()
+        local ui_width, ui_height = mod:get_ui_space_size()
         local toast_x = center_x - box_width * 0.5
         local toast_y = center_y < ui_height * 0.5
             and y + size + outside_gap
@@ -4734,9 +4722,11 @@ HudElementRadar.update = function(self, dt, t)
 end
 
 --- Draws the radar when the mod is enabled and the radar may be drawn.
--- Errors in the draw are caught and reported without breaking the HUD. While profiling, the
--- draw check, the pass setup, each drawing step, the finish and the whole draw are timed, and
--- the steps added up over the draw (frame, geometry, marker steps) are recorded once.
+-- `mod._hud_draw_scale` holds the scale the game draws the element with until the draw ends, for
+-- `mod:get_ui_space_size`. Errors in the draw are caught and reported without breaking the HUD.
+-- While profiling, the draw check, the pass setup, each drawing step, the finish and the whole
+-- draw are timed, and the steps added up over the draw (frame, geometry, marker steps) are
+-- recorded once.
 -- number: dt frame delta time
 -- number: t time
 -- tab: ui_renderer active UI renderer
@@ -4754,6 +4744,7 @@ HudElementRadar.draw = function(self, dt, t, ui_renderer, render_settings, input
 
     render_settings = render_settings or {}
     render_settings.start_layer = self._draw_layer
+    mod._hud_draw_scale = render_settings.scale
 
     _sync_screen_scenegraph(self)
 
@@ -4766,6 +4757,7 @@ HudElementRadar.draw = function(self, dt, t, ui_renderer, render_settings, input
     local ok, result = pcall(_draw_internal, self, ui_renderer, snapshot, t, profile_mark)
 
     UIRenderer_end_pass(ui_renderer)
+    mod._hud_draw_scale = nil
 
     if not ok then
         mod:error("HudElementRadar.draw failed: %s", tostring(result))

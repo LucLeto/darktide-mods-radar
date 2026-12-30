@@ -2423,6 +2423,10 @@ local function load_hud(settings, state)
     function mod:hook() end
     function mod:hook_safe() end
 
+    function mod:get_ui_space_size()
+        return 1920, 1080
+    end
+
     function mod:get_radar_size()
         return 300
     end

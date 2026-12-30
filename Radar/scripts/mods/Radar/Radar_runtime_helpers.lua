@@ -57,6 +57,8 @@ return function(env)
     -- Constants
     -- ----------------------------------------------------------------------------
 
+    --- The game's HUD utility, whose `hud_scale` gives the scale HUD elements are drawn with.
+    local HUD_UTILITY_PATH = "scripts/utilities/ui/hud"
     --- Raycast setup for the HUD occlusion test.
     -- Each filter is tried in turn until one reports a hit; a hit closer than the target by
     -- more than `HUD_OCCLUSION_EPSILON` metres counts as occluded.
@@ -532,22 +534,61 @@ return function(env)
         return value
     end
 
-    --- Returns the size of the UI coordinate space, 1920 by 1080 scaled by the resolution's inverse UI scale.
+    --- The loaded HUD utility, false when the game has none.
+    local _hud_utility = nil
+
+    --- Returns the screen pixels per UI unit of the HUD, the resolution's UI scale times the HUD scale option.
+    -- While the HUD element draws, this is the scale the game draws it with (`mod._hud_draw_scale`).
+    -- Anywhere else, such as in the options, the game's own `Hud.hud_scale` is asked, which gives that
+    -- same scale. Falls back to the resolution's UI scale.
+    -- tab: resolution_lookup the game's resolution table
+    -- treturn: number
+    local function _hud_render_scale(resolution_lookup)
+        local draw_scale = mod._hud_draw_scale
+
+        if draw_scale then
+            return draw_scale
+        end
+
+        if _hud_utility == nil then
+            local ok, hud_utility = pcall(require, HUD_UTILITY_PATH)
+
+            _hud_utility = ok and type(hud_utility) == "table" and hud_utility.hud_scale and hud_utility or false
+        end
+
+        if _hud_utility then
+            local ok, scale = pcall(_hud_utility.hud_scale)
+
+            if ok and _is_finite_number(scale) and scale > 0 then
+                return scale
+            end
+        end
+
+        return resolution_lookup.scale or 1
+    end
+
+    --- Returns the size of the screen in the HUD's UI units; 1920 by 1080 on a 16:9 screen at 100 % HUD scale.
     -- treturn: number width
     -- treturn: number height
     function _get_ui_space_size()
-        local width = 1920
-        local height = 1080
         local resolution_lookup = RESOLUTION_LOOKUP
+        local width = resolution_lookup and resolution_lookup.width
+        local height = resolution_lookup and resolution_lookup.height
 
-        if resolution_lookup and resolution_lookup.width and resolution_lookup.height then
-            local inverse_scale = resolution_lookup.inverse_scale or 1
-
-            width = resolution_lookup.width * inverse_scale
-            height = resolution_lookup.height * inverse_scale
+        if not width or not height then
+            return 1920, 1080
         end
 
-        return width, height
+        local inverse_scale = 1 / _hud_render_scale(resolution_lookup)
+
+        return width * inverse_scale, height * inverse_scale
+    end
+
+    --- Returns the size of the screen in the UI units the radar is drawn in, see `_get_ui_space_size`.
+    -- treturn: number width
+    -- treturn: number height
+    function mod:get_ui_space_size()
+        return _get_ui_space_size()
     end
 
     --- Writes a debug log line once per key, and only while debug mode is enabled.
