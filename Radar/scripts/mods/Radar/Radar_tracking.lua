@@ -4317,6 +4317,7 @@ return function(env)
         visibility_groups = {
             "communication_wheel",
             "emote_wheel",
+            "player_in_danger_zone",
             "alive",
         },
         use_hud_scale = true,
