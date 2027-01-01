@@ -39,3 +39,10 @@ luac.out
 *.x86_64
 *.hex
 
+# IDE
+.idea/
+
+# AI agents
+*.codex_tmp/
+*.claude/
+output/
